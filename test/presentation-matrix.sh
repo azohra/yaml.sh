@@ -91,16 +91,26 @@ generate_case() {
     ' > "$INPUT"
 }
 
-if [ -n "$PRESENTATION_REPLAY" ]; then
-    case "$PRESENTATION_REPLAY" in
-    *[!0-9]*|'') printf '%s\n' 'YSH_PRESENTATION_REPLAY must be a positive integer.' >&2; exit 2 ;;
+is_positive_int() {
+    case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+    *[1-9]*) return 0 ;;
+    *) return 1 ;;
     esac
+}
+
+if [ -n "$PRESENTATION_REPLAY" ]; then
+    if ! is_positive_int "$PRESENTATION_REPLAY"; then
+        printf '%s\n' 'YSH_PRESENTATION_REPLAY must be a positive integer.' >&2
+        exit 2
+    fi
     first_case=$PRESENTATION_REPLAY
     last_case=$PRESENTATION_REPLAY
 else
-    case "$PRESENTATION_PASSES" in
-    *[!0-9]*|''|0) printf '%s\n' 'YSH_PRESENTATION_PASSES must be a positive integer.' >&2; exit 2 ;;
-    esac
+    if ! is_positive_int "$PRESENTATION_PASSES"; then
+        printf '%s\n' 'YSH_PRESENTATION_PASSES must be a positive integer.' >&2
+        exit 2
+    fi
     first_case=1
     last_case=$((PRESENTATION_PASSES * MATRIX_SIZE))
 fi

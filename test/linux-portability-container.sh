@@ -22,7 +22,18 @@ for awk_name in busybox gawk-posix original-awk; do
   PATH="$portability_root/$awk_name:$PATH" make test docs-check
 done
 
+assert_shell() {
+  shell_label=$1
+  shift
+  actual=$(printf '%s\n' 'key: value' | "$@" ./ysh '.key')
+  if [ "$actual" != "value" ]; then
+    printf 'linux-portability: %s returned %s instead of value\n' "$shell_label" "$actual" >&2
+    exit 1
+  fi
+  printf '%s: %s\n' "$shell_label" "$actual"
+}
+
 printf '\nShells: dash, bash --posix, busybox sh\n'
-printf '%s\n' 'key: value' | dash ./ysh '.key'
-printf '%s\n' 'key: value' | bash --posix ./ysh '.key'
-printf '%s\n' 'key: value' | busybox sh ./ysh '.key'
+assert_shell 'dash' dash
+assert_shell 'bash --posix' bash --posix
+assert_shell 'busybox sh' busybox sh

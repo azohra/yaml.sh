@@ -113,7 +113,12 @@ BEGIN {
     if (input_format != "yaml") {
         input_byte_count += length($0) + 1
         if (max_input_bytes > 0 && input_byte_count > max_input_bytes) fail("input size limit exceeded (max " max_input_bytes " bytes)")
-        codec_input_buffer = codec_input_buffer $0 "\n"
+        codec_input_chunk = codec_input_chunk $0 "\n"
+        if (++codec_input_chunk_lines >= 256) {
+            codec_input_chunks[++codec_input_chunk_count] = codec_input_chunk
+            codec_input_chunk = ""
+            codec_input_chunk_lines = 0
+        }
         next
     }
     if (combined_files_mode && FNR == 1) {
@@ -129,6 +134,7 @@ BEGIN {
             current_input_filename = input_file_name[current_input_file_index]
             input_file_start_line[current_input_file_index] = NR
             input_file_has_lines[current_input_file_index] = 1
+            file_start_node_count = node_count
             combined_seen_file = 1
         } else {
             input_file_end_line[current_input_file_index] = NR - 1
@@ -142,6 +148,7 @@ BEGIN {
             if (!document_has_content[document_index] && document_explicit[document_index]) {
                 create_empty_document(NR)
             }
+            file_parsed_node_count[current_input_file_index] = node_count - file_start_node_count
             if ((document_index in document_root) || document_explicit[document_index] || document_has_content[document_index]) {
                 document_index++
             }
@@ -151,6 +158,7 @@ BEGIN {
             current_input_filename = input_file_name[current_input_file_index]
             input_file_start_line[current_input_file_index] = NR
             input_file_has_lines[current_input_file_index] = 1
+            file_start_node_count = node_count
             file_document_offset = document_index
         }
     }
@@ -161,96 +169,7 @@ BEGIN {
     if (inplace_mode) {
         raw_input_line[NR] = $0
     }
-    if (block_active) {
-        process_line($0, NR)
-        next
-    }
-    if (multiline_scalar_active) {
-        if ($0 ~ /^(---|\.\.\.)([[:space:]]|$)/) {
-            fail("document markers cannot appear inside quoted scalars on line " NR)
-        }
-        multiline_scalar_prefix = $0
-        sub(/[^ ].*$/, "", multiline_scalar_prefix)
-        if ($0 !~ /^[[:space:]]*$/ && length(multiline_scalar_prefix) < multiline_scalar_min_indent) {
-            fail("invalid quoted scalar indentation on line " NR)
-        }
-        multiline_scalar_text = multiline_scalar_text "\n" $0
-        if (!multiline_quote_is_open(multiline_scalar_text, multiline_scalar_delimiter)) {
-            source_multiline_scalar_end[multiline_scalar_line] = NR
-            process_line(multiline_scalar_text, multiline_scalar_line)
-            multiline_scalar_active = 0
-            multiline_scalar_text = ""
-        }
-        next
-    }
-    if (multiline_flow_active) {
-        flow_line_prefix = $0
-        sub(/[^ ].*$/, "", flow_line_prefix)
-        flow_line_trimmed = trim($0)
-        flow_line_first = substr(flow_line_trimmed, 1, 1)
-        if (flow_line_trimmed != "" && flow_line_trimmed !~ /^#/ &&
-            flow_line_first != "}" && flow_line_first != "]" &&
-            length(flow_line_prefix) < multiline_flow_min_indent) {
-            fail("invalid flow collection indentation on line " NR)
-        }
-        if (flow_line_trimmed == "---" || flow_line_trimmed == "...") {
-            fail("document markers cannot appear inside flow collections on line " NR)
-        }
-        if (multiline_flow_root == "[" && flow_line_trimmed ~ /^:/) {
-            fail("flow mapping values must follow their keys on line " NR)
-        }
-        if ($0 ~ /,#[^[:space:]]/) {
-            fail("comments in flow collections require separation on line " NR)
-        }
-        if ($0 ~ /^[[:space:]]*#/) {
-            multiline_flow_comment_break = 1
-            flow_pending_comment_add($0, NR)
-            next
-        }
-        if (multiline_flow_comment_break) {
-            flow_previous = trim(multiline_flow_text)
-            flow_previous = substr(flow_previous, length(flow_previous), 1)
-            if (flow_previous != "," && flow_line_first != "," &&
-                flow_line_first != "}" && flow_line_first != "]") {
-                fail("flow entries separated by a comment require a comma on line " NR)
-            }
-            multiline_flow_comment_break = 0
-        }
-        flow_line_clean = strip_flow_line_comment($0)
-        if (trim(flow_line_clean) == "") {
-            next
-        }
-        flow_position_bind_pending(length(multiline_flow_text) + 2)
-        flow_position_append($0, flow_line_clean, NR)
-        multiline_flow_text = multiline_flow_text " " flow_line_clean
-        if (flow_balance(multiline_flow_text) <= 0) {
-            source_multiline_flow_end[multiline_flow_line] = NR
-            process_line(multiline_flow_text, multiline_flow_line)
-            flow_position_clear()
-            multiline_flow_active = 0
-            multiline_flow_text = ""
-        }
-        next
-    }
-    if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) {
-        process_line($0, NR)
-        next
-    }
-    multiline_scalar_delimiter = $0 ~ /["']/ ? multiline_scalar_quote($0) : ""
-    if (multiline_scalar_delimiter != "") {
-        multiline_scalar_active = 1
-        multiline_scalar_line = NR
-        multiline_scalar_text = $0
-        multiline_scalar_prefix = $0
-        sub(/[^ ].*$/, "", multiline_scalar_prefix)
-        multiline_scalar_min_indent = length(multiline_scalar_prefix)
-        multiline_scalar_first = substr($0, multiline_scalar_min_indent + 1)
-        if (multiline_scalar_first ~ /^-[[:space:]]/ || find_mapping_separator(multiline_scalar_first, 1)) {
-            multiline_scalar_min_indent++
-        }
-        next
-    }
-    process_line($0, NR)
+    yaml_feed_line($0, NR, 1)
 }
 
 END {
@@ -263,13 +182,17 @@ END {
         exit_status = 1
     }
     if (!exit_status && input_format != "yaml") {
+        if (codec_input_chunk != "") {
+            codec_input_chunks[++codec_input_chunk_count] = codec_input_chunk
+            codec_input_chunk = ""
+        }
+        codec_input_buffer = codec_join_chunks(codec_input_chunks, codec_input_chunk_count)
         document_index = 0
-        if (input_format == "json") document_root[0] = codec_json_decode(codec_input_buffer)
-        else if (input_format == "toml") document_root[0] = codec_toml_decode(codec_input_buffer)
-        else if (input_format == "ini") document_root[0] = codec_ini_decode(codec_input_buffer)
-        else if (input_format == "xml") document_root[0] = codec_xml_decode(codec_input_buffer)
+        if (input_format == "json") set_document_root(codec_json_decode(codec_input_buffer))
+        else if (input_format == "toml") set_document_root(codec_toml_decode(codec_input_buffer))
+        else if (input_format == "ini") set_document_root(codec_ini_decode(codec_input_buffer))
+        else if (input_format == "xml") set_document_root(codec_xml_decode(codec_input_buffer))
         else fail("unsupported input format: " input_format)
-        document_has_content[0] = 1
     } else if (!exit_status) {
         if (combined_files_mode && combined_seen_file) {
             input_file_end_line[current_input_file_index] = NR
@@ -293,9 +216,12 @@ END {
         } else if (document_explicit[document_index] && !document_has_content[document_index]) {
             create_empty_document(NR + 1)
         }
-        finalize_nodes()
-        validate_aliases()
-        validate_merges()
+        if (combined_files_mode && combined_seen_file) {
+            file_parsed_node_count[current_input_file_index] = node_count - file_start_node_count
+        }
+        finalize_nodes(1)
+        validate_aliases(1)
+        validate_merges(1)
         parsed_node_count = node_count
         if (inplace_mode && transaction_batch_mode) {
             output_transaction_files(query)

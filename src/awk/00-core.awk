@@ -44,7 +44,44 @@ function trim_quoted_right(value, double_quoted) {
     return trim_right_horizontal(value)
 }
 
+function base_integer(value, base,    result, i, char, digit) {
+    result = 0
+    for (i = 1; i <= length(value); i++) {
+        char = substr(value, i, 1)
+        if (char >= "0" && char <= "9") {
+            digit = char + 0
+        } else {
+            digit = index("abcdef", tolower(char)) + 9
+        }
+        result = result * base + digit
+    }
+    return sprintf("%.0f", result)
+}
+
+function codec_join_chunks(chunks, count,    i, next_count) {
+    if (count <= 0) {
+        return ""
+    }
+    while (count > 1) {
+        next_count = 0
+        for (i = 1; i <= count; i += 2) {
+            if (i < count) {
+                chunks[++next_count] = chunks[i] chunks[i + 1]
+            } else {
+                chunks[++next_count] = chunks[i]
+            }
+        }
+        count = next_count
+    }
+    return chunks[1]
+}
+
 function json_escape(value,    result, i, char, byte) {
+    if (!index(value, "\\") && !index(value, "\"") && value !~ JSON_CTRL_RE &&
+        !(has_nul_char && index(value, CHR_NUL)) &&
+        (codec_toml_nul_marker == "" || !index(value, codec_toml_nul_marker))) {
+        return value
+    }
     result = ""
     for (i = 1; i <= length(value); i++) {
         if (codec_toml_nul_marker != "" && substr(value, i, length(codec_toml_nul_marker)) == codec_toml_nul_marker) {
@@ -63,9 +100,9 @@ function json_escape(value,    result, i, char, byte) {
             result = result "\\r"
         } else if (char == "\t") {
             result = result "\\t"
-        } else if (char == sprintf("%c", 8)) {
+        } else if (char == CHR_BS) {
             result = result "\\b"
-        } else if (char == sprintf("%c", 12)) {
+        } else if (char == CHR_FF) {
             result = result "\\f"
         } else {
             byte = codec_byte(char)

@@ -227,16 +227,26 @@ preserve_failure() {
     sed -n '1,10p' "$failure_dir/expected.json" >&2
 }
 
-if [ -n "$FUZZ_REPLAY" ]; then
-    case "$FUZZ_REPLAY" in
-    *[!0-9]*|'') printf '%s\n' 'YSH_FUZZ_REPLAY must be a positive integer.' >&2; exit 2 ;;
+is_positive_int() {
+    case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+    *[1-9]*) return 0 ;;
+    *) return 1 ;;
     esac
+}
+
+if [ -n "$FUZZ_REPLAY" ]; then
+    if ! is_positive_int "$FUZZ_REPLAY"; then
+        printf '%s\n' 'YSH_FUZZ_REPLAY must be a positive integer.' >&2
+        exit 2
+    fi
     first_case=$FUZZ_REPLAY
     last_case=$FUZZ_REPLAY
 else
-    case "$FUZZ_MATRICES" in
-    *[!0-9]*|''|0) printf '%s\n' 'YSH_FUZZ_MATRICES must be a positive integer.' >&2; exit 2 ;;
-    esac
+    if ! is_positive_int "$FUZZ_MATRICES"; then
+        printf '%s\n' 'YSH_FUZZ_MATRICES must be a positive integer.' >&2
+        exit 2
+    fi
     case "$FUZZ_SEED" in
     *[!0-9]*|'') printf '%s\n' 'YSH_FUZZ_SEED must be a non-negative integer.' >&2; exit 2 ;;
     esac

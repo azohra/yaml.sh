@@ -1,4 +1,4 @@
-function expression_evaluate_navigation(kind, expression, input,    output, middle, left_stream, right_stream, single, node, resolved, child, i, j, collection, key, predicate, matched, argument_stream, argument, result_node, start_index, end_index, size, mutation_path, input_target, path_stream, value_stream, path_node, target_count, property_expression, property, targets) {
+function expression_evaluate_navigation(kind, expression, input,    output, middle, left_stream, right_stream, single, node, resolved, child, i, j, collection, key, matched, argument_stream, argument, result_node, start_index, end_index, size, mutation_path, input_target, path_stream, value_stream, path_node, target_count, property_expression, property, targets, merge_free) {
     output = expression_stream_new()
     if (kind == "first" || kind == "filter") {
         for (i = 1; i <= expression_stream_count[input]; i++) {
@@ -10,13 +10,23 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
                 result_node = new_node("sequence", 0, "", "", "")
             }
             if (node_kind[node] == "mapping") {
-                collection = mapping_key_set(node)
-                size = collection_count[collection]
+                merge_free = !(node in mapping_has_merge)
+                if (merge_free) {
+                    size = mapping_count[node]
+                } else {
+                    collection = mapping_key_set(node)
+                    size = collection_count[collection]
+                }
             } else {
+                merge_free = 0
                 size = sequence_count[node]
             }
             for (j = 1; j <= size; j++) {
-                child = node_kind[node] == "mapping" ? mapping_lookup(node, collection_key[collection, j]) : sequence_child[node, j]
+                if (node_kind[node] == "mapping") {
+                    child = merge_free ? mapping_child[node, j] : mapping_lookup(node, collection_key[collection, j])
+                } else {
+                    child = sequence_child[node, j]
+                }
                 matched = kind == "first" && expression_value[expression] == "" ? 1 : expression_predicate_matches(expression_left[expression], child)
                 if (matched && kind == "first") {
                     expression_stream_push(output, child)
@@ -62,7 +72,7 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
         return output
     }
     if (kind == "slice") {
-        middle = expression_evaluate(expression_left[expression], input)
+        middle = expression_kind[expression_left[expression]] == "identity" ? input : expression_evaluate(expression_left[expression], input)
         for (i = 1; i <= expression_stream_count[middle]; i++) {
             node = expression_stream_node[middle, i]
             resolved = resolve_alias(node)
@@ -132,7 +142,7 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
         return output
     }
     if (kind == "key" || kind == "index" || kind == "each") {
-        middle = expression_evaluate(expression_left[expression], input)
+        middle = expression_kind[expression_left[expression]] == "identity" ? input : expression_evaluate(expression_left[expression], input)
         for (i = 1; i <= expression_stream_count[middle]; i++) {
             node = expression_stream_node[middle, i]
             resolved = resolve_alias(node)
@@ -170,10 +180,16 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
                     expression_stream_push(output, sequence_child[resolved, j])
                 }
             } else if (node_kind[resolved] == "mapping") {
-                collection = mapping_key_set(resolved)
-                for (j = 1; j <= collection_count[collection]; j++) {
-                    key = collection_key[collection, j]
-                    expression_stream_push(output, mapping_lookup(resolved, key))
+                if (!(resolved in mapping_has_merge)) {
+                    for (j = 1; j <= mapping_count[resolved]; j++) {
+                        expression_stream_push(output, mapping_child[resolved, j])
+                    }
+                } else {
+                    collection = mapping_key_set(resolved)
+                    for (j = 1; j <= collection_count[collection]; j++) {
+                        key = collection_key[collection, j]
+                        expression_stream_push(output, mapping_lookup(resolved, key))
+                    }
                 }
             } else {
                 if (expression_optional[expression]) {
@@ -188,7 +204,7 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
         return output
     }
     if (kind == "dynamic") {
-        middle = expression_evaluate(expression_left[expression], input)
+        middle = expression_kind[expression_left[expression]] == "identity" ? input : expression_evaluate(expression_left[expression], input)
         for (i = 1; i <= expression_stream_count[middle]; i++) {
             node = expression_stream_node[middle, i]
             resolved = resolve_alias(node)
@@ -349,16 +365,7 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
     if (kind == "select") {
         for (i = 1; i <= expression_stream_count[input]; i++) {
             node = expression_stream_node[input, i]
-            single = expression_stream_single(node)
-            predicate = expression_evaluate(expression_left[expression], single)
-            matched = 0
-            for (j = 1; j <= expression_stream_count[predicate]; j++) {
-                if (expression_truthy(expression_stream_node[predicate, j])) {
-                    matched = 1
-                    break
-                }
-            }
-            if (matched) {
+            if (expression_predicate_matches(expression_left[expression], node)) {
                 expression_stream_push(output, node)
             }
         }

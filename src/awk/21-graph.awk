@@ -16,6 +16,9 @@ function new_node(kind, source_line, value, value_type, tag,    node) {
     if (kind == "mapping" || kind == "sequence" || kind == "pending") {
         node_depth[node] = 0
     }
+    if (kind == "pending") {
+        pending_nodes[++pending_node_count] = node
+    }
     node_style[node] = ""
     if (document_index != file_document_offset) {
         node_document[node] = document_index - file_document_offset
@@ -29,9 +32,18 @@ function new_node(kind, source_line, value, value_type, tag,    node) {
 
 function set_document_root(root) {
     document_root[document_index] = root
+    root_document[root] = document_index
     document_file_index[document_index] = current_input_file_index
     document_filename[document_index] = current_input_filename
     document_has_content[document_index] = 1
+    if (!codec_yaml_embedded) {
+        if (!(current_input_file_index in file_first_document) || document_index < file_first_document[current_input_file_index]) {
+            file_first_document[current_input_file_index] = document_index
+        }
+        if (!(current_input_file_index in file_last_document) || document_index > file_last_document[current_input_file_index]) {
+            file_last_document[current_input_file_index] = document_index
+        }
+    }
     parser_record_content(root, 0)
     return root
 }
@@ -45,7 +57,6 @@ function bind_anchor(name, node,    key, anchor_index) {
     node_anchor[node] = name
     anchor_index = ++document_anchor_count[document_index]
     document_anchor_name[document_index, anchor_index] = name
-    document_anchor_node[document_index, anchor_index] = node
 }
 
 function ensure_container(node, kind, source_line) {
@@ -90,6 +101,12 @@ function add_mapping(parent, key, child, source_line, is_merge,    seen_key, ent
     mapping_child[parent, entry] = child
     if (is_merge) {
         mapping_merge[parent, entry] = 1
+        if (!(parent in mapping_has_merge)) {
+            mapping_has_merge[parent] = 1
+            merge_mappings[++merge_mapping_count] = parent
+        }
+    } else {
+        mapping_direct[seen_key] = child
     }
     node_parent[child] = parent
     node_parent_edge[child] = "key " key
@@ -124,6 +141,7 @@ function alias_node(name, source_line,    key, node) {
     }
     node = new_node("alias", source_line, name, "", "")
     alias_target[node] = anchor_target[key]
+    alias_nodes[++alias_node_count] = node
     return node
 }
 

@@ -589,28 +589,165 @@ function expression_parse_primary(    expression, name, step, argument, value, v
     return expression
 }
 
-function expression_path(node,    result, depth, current, edge, i, path_edge) {
-    result = new_node("sequence", 0, "", "", "")
-    depth = 0
-    current = node
-    while (current in node_parent) {
-        path_edge[++depth] = node_parent_edge[current]
-        current = node_parent[current]
+function expression_parse_unary(    operand) {
+    if (expression_token_type == "not") {
+        expression_lex_next()
+        operand = expression_new("identity", 0, 0, "")
+        return expression_new("not", operand, 0, "")
     }
-    for (i = depth; i >= 1; i--) {
-        edge = path_edge[i]
-        if (substr(edge, 1, 6) == "index ") {
-            add_sequence(result, expression_scalar(substr(edge, 7), "int"), 0)
-        } else {
-            add_sequence(result, expression_scalar(substr(edge, 5), "string"), 0)
-        }
+    if (expression_token_type == "arithmetic" && expression_token_value == "-") {
+        expression_lex_next()
+        operand = expression_parse_unary()
+        return expression_new("negate", operand, 0, "")
     }
-    return result
+    return expression_parse_primary()
 }
 
-function expression_root(node,    current) {
-    current = node
-    while (current in node_parent) current = node_parent[current]
-    return current
+function expression_parse_product(    left, operator, right) {
+    left = expression_parse_unary()
+    while (expression_token_type == "arithmetic" && (substr(expression_token_value, 1, 1) == "*" || expression_token_value == "/" || expression_token_value == "%")) {
+        operator = expression_token_value
+        expression_lex_next()
+        right = expression_parse_unary()
+        left = expression_new("arithmetic", left, right, operator)
+    }
+    return left
+}
+
+function expression_parse_sum(    left, operator, right) {
+    left = expression_parse_product()
+    while (expression_token_type == "arithmetic" && (expression_token_value == "+" || expression_token_value == "-")) {
+        operator = expression_token_value
+        expression_lex_next()
+        right = expression_parse_product()
+        left = expression_new("arithmetic", left, right, operator)
+    }
+    return left
+}
+
+function expression_parse_compare(    left, operator, right) {
+    left = expression_parse_sum()
+    while (expression_token_type == "compare") {
+        operator = expression_token_value
+        expression_lex_next()
+        right = expression_parse_sum()
+        left = expression_new("compare", left, right, operator)
+    }
+    return left
+}
+
+function expression_parse_and(    left, right) {
+    left = expression_parse_compare()
+    while (expression_token_type == "and") {
+        expression_lex_next()
+        right = expression_parse_compare()
+        left = expression_new("and", left, right, "")
+    }
+    return left
+}
+
+function expression_parse_or(    left, right) {
+    left = expression_parse_and()
+    while (expression_token_type == "or") {
+        expression_lex_next()
+        right = expression_parse_and()
+        left = expression_new("or", left, right, "")
+    }
+    return left
+}
+
+function expression_parse_alternative(    left, right) {
+    left = expression_parse_or()
+    while (expression_token_type == "alternative") {
+        expression_lex_next()
+        right = expression_parse_or()
+        left = expression_new("alternative", left, right, "")
+    }
+    return left
+}
+
+function expression_parse_assignment(    left, right, kind, operator, identity, arithmetic) {
+    left = expression_parse_alternative()
+    if (expression_token_type == "assign" || expression_token_type == "update" || expression_token_type == "compound") {
+        kind = expression_token_type
+        operator = expression_token_value
+        expression_lex_next()
+        right = expression_parse_assignment()
+        if (kind == "compound") {
+            identity = expression_new("identity", 0, 0, "")
+            arithmetic = expression_new("arithmetic", identity, right, substr(operator, 1, 1))
+            return expression_new("update", left, arithmetic, "")
+        }
+        return expression_new(kind, left, right, "")
+    }
+    return left
+}
+
+function expression_parse_pipe(    left, right, variable, initial, update, reduction) {
+    left = expression_parse_assignment()
+    if (expression_token_type == "ref") {
+        expression_lex_next()
+        if (expression_token_type != "variable") fail("ref requires a variable")
+        variable = expression_token_value
+        expression_lex_next()
+        expression_expect("pipe")
+        right = expression_parse_pipe()
+        return expression_new("bind", left, right, variable)
+    }
+    if (expression_token_type == "as") {
+        expression_lex_next()
+        if (expression_token_type != "variable") {
+            fail("as requires a variable")
+        }
+        variable = expression_token_value
+        expression_lex_next()
+        if (expression_token_type == "identifier" && tolower(expression_token_value) == "ireduce") {
+            expression_lex_next()
+            expression_expect("left_parenthesis")
+            initial = expression_parse_pipe()
+            expression_expect("semicolon")
+            update = expression_parse_pipe()
+            expression_expect("right_parenthesis")
+            reduction = expression_new("reduce", left, initial, variable)
+            expression_child[reduction, 1] = update
+            if (expression_token_type == "pipe") {
+                expression_lex_next()
+                right = expression_parse_pipe()
+                return expression_new("pipe", reduction, right, "")
+            }
+            return reduction
+        }
+        expression_expect("pipe")
+        right = expression_parse_pipe()
+        return expression_new("bind", left, right, variable)
+    }
+    if (expression_token_type == "pipe") {
+        expression_lex_next()
+        right = expression_parse_pipe()
+        return expression_new("pipe", left, right, "")
+    }
+    return left
+}
+
+function expression_parse_stream(    left, right) {
+    left = expression_parse_pipe()
+    while (expression_token_type == "comma") {
+        expression_lex_next()
+        right = expression_parse_pipe()
+        left = expression_new("comma", left, right, "")
+    }
+    return left
+}
+
+function expression_parse(source,    expression) {
+    expression_source = source
+    expression_position = 1
+    expression_count = 0
+    expression_lex_next()
+    expression = expression_parse_stream()
+    if (expression_token_type != "end") {
+        fail("unexpected token after expression: " expression_token_name(expression_token_type))
+    }
+    return expression
 }
 

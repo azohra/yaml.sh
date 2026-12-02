@@ -7,78 +7,76 @@ PROJECT_DIR=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 CONTRACT=${YSH_PUBLIC_CONTRACT:-$SCRIPT_DIR/public-contract.tsv}
 TESTS=$SCRIPT_DIR/test.sh
 
-tab=$(printf '\t')
-rows=0
-failed=0
-seen_file=$(mktemp "${TMPDIR:-/tmp}/ysh-public-contract.XXXXXX")
-trap 'rm -f "$seen_file"' 0 1 2 3 15
-
-while IFS="$tab" read -r surface capability status role evidence extra; do
-    case "$surface" in
-    ''|'#'*) continue ;;
-    esac
-    rows=$((rows + 1))
-    if [ -n "${extra:-}" ] || [ -z "$capability" ] || [ -z "$evidence" ]; then
-        printf 'Invalid public contract row %s: expected five populated fields\n' "$rows" >&2
-        failed=1
-        continue
-    fi
-    case "$status" in
-    supported|focused|excluded) ;;
-    *)
-        printf 'Invalid status for %s/%s: %s\n' "$surface" "$capability" "$status" >&2
-        failed=1
-        ;;
-    esac
-    case "$role" in
-    core|supporting|compatibility|boundary) ;;
-    *)
-        printf 'Invalid product role for %s/%s: %s\n' "$surface" "$capability" "$role" >&2
-        failed=1
-        ;;
-    esac
-    key=$surface/$capability
-    if grep -Fxq "$key" "$seen_file"; then
-        printf 'Duplicate public contract capability: %s\n' "$key" >&2
-        failed=1
-    else
-        printf '%s\n' "$key" >> "$seen_file"
-    fi
-    case "$evidence" in
-    test:*)
-        test_name=${evidence#test:}
-        if ! grep -Fq "$test_name()" "$TESTS"; then
-            printf 'Missing behavioral evidence for %s: %s\n' "$key" "$test_name" >&2
-            failed=1
-        fi
-        ;;
-    gate:*|manifest:*)
-        evidence_file=${evidence#*:}
-        if [ ! -s "$PROJECT_DIR/$evidence_file" ]; then
-            printf 'Missing evidence file for %s: %s\n' "$key" "$evidence_file" >&2
-            failed=1
-        fi
-        ;;
-    *)
-        printf 'Unknown evidence kind for %s: %s\n' "$key" "$evidence" >&2
-        failed=1
-        ;;
-    esac
-done < "$CONTRACT"
-
-if [ "$failed" -ne 0 ]; then
-    exit 1
-fi
-
-awk -F '\t' '
-    $1 !~ /^#/ && NF {
-        roles[$4]++
-        statuses[$3]++
-        rows++
+YSH_PROJECT_DIR=$PROJECT_DIR LC_ALL=C awk -F '\t' '
+function file_nonempty(path,    line, rc) {
+    rc = (getline line < path)
+    if (rc >= 0) close(path)
+    return rc > 0
+}
+BEGIN {
+    project_dir = ENVIRON["YSH_PROJECT_DIR"]
+    rows = 0
+    failed = 0
+}
+NR == FNR {
+    line = $0
+    while (match(line, /[A-Za-z_][A-Za-z0-9_]*\(\)/)) {
+        known_tests[substr(line, RSTART, RLENGTH - 2)] = 1
+        line = substr(line, RSTART + RLENGTH)
     }
-    END {
-        printf "Public contract: %d named capabilities; %d core, %d supporting, %d compatibility, %d boundaries; %d supported, %d focused, %d excluded\n",
-            rows, roles["core"], roles["supporting"], roles["compatibility"], roles["boundary"],
-            statuses["supported"], statuses["focused"], statuses["excluded"]
+    next
+}
+$1 == "" || substr($1, 1, 1) == "#" { next }
+{
+    rows++
+    if (NF != 5 || $2 == "" || $3 == "" || $4 == "" || $5 == "") {
+        printf "Invalid public contract row %d: expected five populated fields\n", rows > "/dev/stderr"
+        failed = 1
+        next
     }
-' "$CONTRACT"
+    surface = $1
+    capability = $2
+    status = $3
+    role = $4
+    evidence = $5
+    key = surface "/" capability
+    if (status != "supported" && status != "focused" && status != "excluded") {
+        printf "Invalid status for %s: %s\n", key, status > "/dev/stderr"
+        failed = 1
+    }
+    if (role != "core" && role != "supporting" && role != "compatibility" && role != "boundary") {
+        printf "Invalid product role for %s: %s\n", key, role > "/dev/stderr"
+        failed = 1
+    }
+    if (key in seen) {
+        printf "Duplicate public contract capability: %s\n", key > "/dev/stderr"
+        failed = 1
+    } else {
+        seen[key] = 1
+    }
+    if (substr(evidence, 1, 5) == "test:") {
+        test_name = substr(evidence, 6)
+        if (!(test_name in known_tests)) {
+            printf "Missing behavioral evidence for %s: %s\n", key, test_name > "/dev/stderr"
+            failed = 1
+        }
+    } else if (substr(evidence, 1, 5) == "gate:" || substr(evidence, 1, 9) == "manifest:") {
+        evidence_file = substr(evidence, index(evidence, ":") + 1)
+        if (evidence_file == "" || !file_nonempty(project_dir "/" evidence_file)) {
+            printf "Missing evidence file for %s: %s\n", key, evidence_file > "/dev/stderr"
+            failed = 1
+        }
+    } else {
+        printf "Unknown evidence kind for %s: %s\n", key, evidence > "/dev/stderr"
+        failed = 1
+    }
+    roles[role]++
+    statuses[status]++
+}
+END {
+    if (failed) exit 1
+    printf "Public contract: %d named capabilities; %d core, %d supporting, %d compatibility, %d boundaries; %d supported, %d focused, %d excluded\n",
+        rows, roles["core"] + 0, roles["supporting"] + 0, roles["compatibility"] + 0, roles["boundary"] + 0,
+        statuses["supported"] + 0, statuses["focused"] + 0, statuses["excluded"] + 0
+}
+' "$TESTS" "$CONTRACT"

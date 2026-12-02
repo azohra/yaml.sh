@@ -291,19 +291,18 @@ ysh_run_files() {
 }
 
 ysh_cleanup_transaction() {
-    for YSH_CLEANUP_LIST in "$YSH_TRANSACTION_NEW_LIST" "$YSH_TRANSACTION_OLD_LIST" "$YSH_TRANSACTION_SNAPSHOT_LIST"; do
-        if [ -n "$YSH_CLEANUP_LIST" ] && [ -f "$YSH_CLEANUP_LIST" ]; then
-            while IFS= read -r YSH_CLEANUP_FILE; do
-                [ -z "$YSH_CLEANUP_FILE" ] || rm -f "$YSH_CLEANUP_FILE"
-            done < "$YSH_CLEANUP_LIST"
-        fi
-    done
-    for YSH_CLEANUP_LIST in "$YSH_TRANSACTION_INPUT_LIST" "$YSH_TRANSACTION_NEW_LIST" "$YSH_TRANSACTION_OLD_LIST" \
-        "$YSH_TRANSACTION_SNAPSHOT_LIST" "$YSH_TRANSACTION_IDENTITY_LIST" \
-        "$YSH_TRANSACTION_REPORT" "$YSH_TRANSACTION_CALL_LOG" "$YSH_TRANSACTION_OUTPUT" "$YSH_TRANSACTION_CHANGE_LIST" \
-        "$YSH_TRANSACTION_FINAL_CHANGE_LIST" "$YSH_TRANSACTION_COMMITTED_INPUT_LIST" "$YSH_TRANSACTION_COMMITTED_OLD_LIST"; do
-        [ -z "$YSH_CLEANUP_LIST" ] || rm -f "$YSH_CLEANUP_LIST"
-    done
+    if [ "$YSH_CHECK" -eq 0 ] && [ "$YSH_DIFF" -eq 0 ]; then
+        for YSH_CLEANUP_LIST in "$YSH_TRANSACTION_NEW_LIST" "$YSH_TRANSACTION_SNAPSHOT_LIST"; do
+            if [ -n "$YSH_CLEANUP_LIST" ] && [ -f "$YSH_CLEANUP_LIST" ]; then
+                while IFS= read -r YSH_CLEANUP_FILE; do
+                    [ -z "$YSH_CLEANUP_FILE" ] || rm -f "$YSH_CLEANUP_FILE"
+                done < "$YSH_CLEANUP_LIST"
+            fi
+        done
+    fi
+    if [ -n "$YSH_TRANSACTION_DIR" ] && [ -d "$YSH_TRANSACTION_DIR" ]; then
+        rm -rf "$YSH_TRANSACTION_DIR"
+    fi
 }
 
 ysh_append_transaction_log() {
@@ -316,16 +315,16 @@ ysh_append_transaction_log() {
                 else
                     YSH_LOG_CHANGED_JSON=false
                 fi
-                printf '%s,"changed":%s}\n' "${YSH_LOG_LINE%?}" "$YSH_LOG_CHANGED_JSON" >> "$YSH_TRANSACTION_REPORT"
+                printf '%s,"changed":%s}\n' "${YSH_LOG_LINE%?}" "$YSH_LOG_CHANGED_JSON"
                 ;;
-            *) printf '%s\n' "$YSH_LOG_LINE" >> "$YSH_TRANSACTION_REPORT" ;;
+            *) printf '%s\n' "$YSH_LOG_LINE" ;;
             esac
-        done < "$YSH_TRANSACTION_CALL_LOG" 4< "$YSH_TRANSACTION_CHANGE_LIST"
+        done < "$YSH_TRANSACTION_CALL_LOG" 4< "$YSH_TRANSACTION_CHANGE_LIST" >> "$YSH_TRANSACTION_REPORT"
         return
     fi
     while IFS= read -r YSH_LOG_LINE; do
-        printf '%s\n' "$YSH_LOG_LINE" >> "$YSH_TRANSACTION_REPORT"
-    done < "$YSH_TRANSACTION_CALL_LOG"
+        printf '%s\n' "$YSH_LOG_LINE"
+    done < "$YSH_TRANSACTION_CALL_LOG" >> "$YSH_TRANSACTION_REPORT"
 }
 
 ysh_emit_transaction_log() {
@@ -344,40 +343,85 @@ ysh_emit_transaction_errors() {
 }
 
 ysh_split_transaction_output() {
-    YSH_FRAME_PREFIX="$(printf '\036')YSHFILE "
-    YSH_FRAME_COUNT=0
-    YSH_FRAME_TARGET=
-    YSH_FRAME_WRITE=0
-    YSH_FRAME_SEEN=0
-    while IFS= read -r YSH_FRAME_LINE; do
-        case "$YSH_FRAME_LINE" in
-        "$YSH_FRAME_PREFIX"*)
-            YSH_FRAME_DATA=${YSH_FRAME_LINE#"$YSH_FRAME_PREFIX"}
-            YSH_FRAME_INDEX=${YSH_FRAME_DATA%% *}
-            YSH_FRAME_CHANGED=${YSH_FRAME_DATA#* }
-            if [ "$YSH_FRAME_INDEX" -ne "$YSH_FRAME_COUNT" ] 2>/dev/null ||
-                { [ "$YSH_FRAME_CHANGED" != 0 ] && [ "$YSH_FRAME_CHANGED" != 1 ]; }; then
-                ysh_error "invalid transaction output frame"
-                return 1
-            fi
-            if ! IFS= read -r YSH_FRAME_INPUT <&4; then
-                ysh_error "transaction output has too many inputs"
-                return 1
-            fi
-            if ! IFS= read -r YSH_FRAME_SNAPSHOT <&5; then
-                ysh_error "transaction output has too many snapshots"
-                return 1
-            fi
-            YSH_FRAME_WRITE=$YSH_FRAME_CHANGED
-            YSH_FRAME_SEEN=1
-            if [ "$YSH_FRAME_WRITE" -eq 1 ]; then
+    if ! YSH_SPLIT_CHANGE_LIST=$YSH_TRANSACTION_CHANGE_LIST \
+        YSH_SPLIT_CAND_PREFIX="$YSH_TRANSACTION_DIR/cand." \
+        LC_ALL=C awk -v expected="$YSH_TRANSACTION_FILE_COUNT" -f - "$YSH_TRANSACTION_OUTPUT" <<'YSH_SPLIT_AWK_EOF'
+BEGIN {
+    prefix = sprintf("%cYSHFILE ", 30)
+    prefix_len = length(prefix)
+    change_list = ENVIRON["YSH_SPLIT_CHANGE_LIST"]
+    cand_prefix = ENVIRON["YSH_SPLIT_CAND_PREFIX"]
+    frame_count = 0
+    frame_seen = 0
+    frame_write = 0
+    target = ""
+    err = ""
+}
+{
+    if (substr($0, 1, prefix_len) == prefix) {
+        if (target != "") {
+            close(target)
+            target = ""
+        }
+        rest = substr($0, prefix_len + 1)
+        sp = index(rest, " ")
+        if (sp <= 1) {
+            err = "invalid transaction output frame"
+            exit 1
+        }
+        idx_str = substr(rest, 1, sp - 1)
+        chg_str = substr(rest, sp + 1)
+        if (idx_str != (frame_count "") || (chg_str != "0" && chg_str != "1")) {
+            err = "invalid transaction output frame"
+            exit 1
+        }
+        if (frame_count >= expected) {
+            err = "transaction output has too many inputs"
+            exit 1
+        }
+        frame_seen = 1
+        frame_write = chg_str + 0
+        print chg_str > change_list
+        if (frame_write) {
+            target = cand_prefix frame_count
+            printf "" > target
+        }
+        frame_count++
+        next
+    }
+    if (!frame_seen) {
+        err = "transaction output is missing a file frame"
+        exit 1
+    }
+    if (frame_write) {
+        print $0 > target
+    }
+}
+END {
+    if (target != "") {
+        close(target)
+    }
+    close(change_list)
+    if (err != "") {
+        printf "Error: %s\n", err > "/dev/stderr"
+        exit 1
+    }
+    if (frame_count != expected) {
+        printf "Error: %s\n", "transaction output is missing files" > "/dev/stderr"
+        exit 1
+    }
+}
+YSH_SPLIT_AWK_EOF
+    then
+        return 1
+    fi
+
+    YSH_FRAME_INDEX=0
+    {
+        while IFS= read -r YSH_FRAME_INPUT && IFS= read -r YSH_FRAME_SNAPSHOT <&4 && IFS= read -r YSH_FRAME_CHANGED <&5; do
+            if [ "$YSH_FRAME_CHANGED" -eq 1 ]; then
                 if [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ]; then
-                    if ! YSH_FRAME_TARGET=$(umask 077 && mktemp "${TMPDIR:-/tmp}/ysh-new.XXXXXX") 2>/dev/null; then
-                        ysh_error "could not create candidate for: $YSH_FRAME_INPUT"
-                        return 1
-                    fi
-                    printf '%s\n' "$YSH_FRAME_TARGET" >> "$YSH_TRANSACTION_NEW_LIST"
-                    printf '%s\n' "$YSH_FRAME_SNAPSHOT" >> "$YSH_TRANSACTION_OLD_LIST"
+                    printf '%s\n' "$YSH_TRANSACTION_DIR/cand.$YSH_FRAME_INDEX"
                 else
                     case "$YSH_FRAME_INPUT" in
                     */*)
@@ -393,37 +437,22 @@ ysh_split_transaction_output() {
                         ysh_error "could not create candidate beside: $YSH_FRAME_INPUT"
                         return 1
                     fi
-                    printf '%s\n' "$YSH_FRAME_TARGET" >> "$YSH_TRANSACTION_NEW_LIST"
-                    printf '%s\n' "$YSH_FRAME_SNAPSHOT" >> "$YSH_TRANSACTION_OLD_LIST"
+                    printf '%s\n' "$YSH_FRAME_TARGET"
                     if ! cp -p "$YSH_FRAME_SNAPSHOT" "$YSH_FRAME_TARGET"; then
                         ysh_error "could not preserve input metadata: $YSH_FRAME_INPUT"
                         return 1
                     fi
-                    : > "$YSH_FRAME_TARGET"
+                    if ! cp "$YSH_TRANSACTION_DIR/cand.$YSH_FRAME_INDEX" "$YSH_FRAME_TARGET"; then
+                        ysh_error "could not stage candidate for: $YSH_FRAME_INPUT"
+                        return 1
+                    fi
                 fi
             else
-                YSH_FRAME_TARGET=
-                printf '\n' >> "$YSH_TRANSACTION_NEW_LIST"
-                printf '\n' >> "$YSH_TRANSACTION_OLD_LIST"
+                printf '\n'
             fi
-            printf '%s\n' "$YSH_FRAME_CHANGED" >> "$YSH_TRANSACTION_CHANGE_LIST"
-            YSH_FRAME_COUNT=$((YSH_FRAME_COUNT + 1))
-            ;;
-        *)
-            if [ "$YSH_FRAME_SEEN" -eq 0 ]; then
-                ysh_error "transaction output is missing a file frame"
-                return 1
-            fi
-            if [ "$YSH_FRAME_WRITE" -eq 1 ]; then
-                printf '%s\n' "$YSH_FRAME_LINE" >> "$YSH_FRAME_TARGET"
-            fi
-            ;;
-        esac
-    done < "$YSH_TRANSACTION_OUTPUT" 4< "$YSH_TRANSACTION_INPUT_LIST" 5< "$YSH_TRANSACTION_SNAPSHOT_LIST"
-    if [ "$YSH_FRAME_COUNT" -ne "$YSH_TRANSACTION_FILE_COUNT" ]; then
-        ysh_error "transaction output is missing files"
-        return 1
-    fi
+            YSH_FRAME_INDEX=$((YSH_FRAME_INDEX + 1))
+        done
+    } < "$YSH_TRANSACTION_INPUT_LIST" 4< "$YSH_TRANSACTION_SNAPSHOT_LIST" 5< "$YSH_TRANSACTION_CHANGE_LIST" > "$YSH_TRANSACTION_NEW_LIST"
 }
 
 ysh_validate_transaction_inputs() {
@@ -471,9 +500,9 @@ ysh_interrupt_transaction() {
 }
 
 ysh_reset_transaction_vars() {
+    YSH_TRANSACTION_DIR=
     YSH_TRANSACTION_INPUT_LIST=
     YSH_TRANSACTION_NEW_LIST=
-    YSH_TRANSACTION_OLD_LIST=
     YSH_TRANSACTION_SNAPSHOT_LIST=
     YSH_TRANSACTION_IDENTITY_LIST=
     YSH_TRANSACTION_REPORT=
@@ -536,28 +565,32 @@ ysh_diff_files() {
 
 ysh_report_diff() {
     YSH_DIFF_CHANGED_COUNT=0
-    while IFS= read -r YSH_DIFF_INPUT && IFS= read -r YSH_DIFF_NEW <&4 && IFS= read -r YSH_DIFF_CHANGED <&5; do
+    while IFS= read -r YSH_DIFF_INPUT && IFS= read -r YSH_DIFF_SNAPSHOT <&4 &&
+        IFS= read -r YSH_DIFF_NEW <&5 && IFS= read -r YSH_DIFF_CHANGED <&6; do
         if [ "$YSH_DIFF_CHANGED" -eq 1 ]; then
             YSH_DIFF_CHANGED_COUNT=$((YSH_DIFF_CHANGED_COUNT + 1))
-            if ! ysh_diff_files "$YSH_DIFF_INPUT" "$YSH_DIFF_NEW" "$YSH_DIFF_INPUT"; then
+            if ! ysh_diff_files "$YSH_DIFF_SNAPSHOT" "$YSH_DIFF_NEW" "$YSH_DIFF_INPUT"; then
                 ysh_error "could not render diff: $YSH_DIFF_INPUT"
                 return 2
             fi
         fi
-    done < "$YSH_TRANSACTION_INPUT_LIST" 4< "$YSH_TRANSACTION_NEW_LIST" 5< "$YSH_TRANSACTION_CHANGE_LIST"
+    done < "$YSH_TRANSACTION_INPUT_LIST" 4< "$YSH_TRANSACTION_SNAPSHOT_LIST" \
+        5< "$YSH_TRANSACTION_NEW_LIST" 6< "$YSH_TRANSACTION_CHANGE_LIST"
     ysh_emit_transaction_log "$YSH_TRANSACTION_REPORT"
     [ "$YSH_DIFF_CHANGED_COUNT" -eq 0 ]
 }
 
 ysh_finalize_edit_plan() {
-    : > "$YSH_TRANSACTION_FINAL_CHANGE_LIST"
-    while IFS= read -r YSH_PLAN_INPUT && IFS= read -r YSH_PLAN_NEW <&4 && IFS= read -r YSH_PLAN_CHANGED <&5; do
-        if [ "$YSH_PLAN_CHANGED" -eq 1 ] && cmp -s "$YSH_PLAN_INPUT" "$YSH_PLAN_NEW"; then
+    while IFS= read -r YSH_PLAN_SNAPSHOT && IFS= read -r YSH_PLAN_NEW <&4 && IFS= read -r YSH_PLAN_CHANGED <&5; do
+        if [ "$YSH_PLAN_CHANGED" -eq 1 ] && cmp -s "$YSH_PLAN_SNAPSHOT" "$YSH_PLAN_NEW"; then
             YSH_PLAN_CHANGED=0
         fi
-        printf '%s\n' "$YSH_PLAN_CHANGED" >> "$YSH_TRANSACTION_FINAL_CHANGE_LIST"
-    done < "$YSH_TRANSACTION_INPUT_LIST" 4< "$YSH_TRANSACTION_NEW_LIST" 5< "$YSH_TRANSACTION_CHANGE_LIST"
-    cp "$YSH_TRANSACTION_FINAL_CHANGE_LIST" "$YSH_TRANSACTION_CHANGE_LIST"
+        printf '%s\n' "$YSH_PLAN_CHANGED"
+    done < "$YSH_TRANSACTION_SNAPSHOT_LIST" 4< "$YSH_TRANSACTION_NEW_LIST" \
+        5< "$YSH_TRANSACTION_CHANGE_LIST" > "$YSH_TRANSACTION_FINAL_CHANGE_LIST"
+    YSH_SWAP_CHANGE_LIST=$YSH_TRANSACTION_CHANGE_LIST
+    YSH_TRANSACTION_CHANGE_LIST=$YSH_TRANSACTION_FINAL_CHANGE_LIST
+    YSH_TRANSACTION_FINAL_CHANGE_LIST=$YSH_SWAP_CHANGE_LIST
 }
 
 ysh_require_edit_commands() {
@@ -573,18 +606,29 @@ ysh_run_edit_transaction() {
     ysh_reset_transaction_vars
     trap 'ysh_cleanup_transaction' 0
     trap 'ysh_interrupt_transaction' 1 2 3 15
-    YSH_TRANSACTION_INPUT_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-inputs.XXXXXX") || { ysh_abort_transaction 1; return $?; }
-    YSH_TRANSACTION_NEW_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-new.XXXXXX") || { ysh_abort_transaction 1; return $?; }
-    YSH_TRANSACTION_OLD_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-old.XXXXXX") || { ysh_abort_transaction 1; return $?; }
-    YSH_TRANSACTION_SNAPSHOT_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-snapshots.XXXXXX") || { ysh_abort_transaction 1; return $?; }
-    YSH_TRANSACTION_IDENTITY_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-identities.XXXXXX") || { ysh_abort_transaction 1; return $?; }
-    YSH_TRANSACTION_REPORT=$(mktemp "${TMPDIR:-/tmp}/ysh-report.XXXXXX") || { ysh_abort_transaction 1; return $?; }
-    YSH_TRANSACTION_CALL_LOG=$(mktemp "${TMPDIR:-/tmp}/ysh-call-log.XXXXXX") || { ysh_abort_transaction 1; return $?; }
-    YSH_TRANSACTION_OUTPUT=$(mktemp "${TMPDIR:-/tmp}/ysh-output.XXXXXX") || { ysh_abort_transaction 1; return $?; }
-    YSH_TRANSACTION_CHANGE_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-changes.XXXXXX") || { ysh_abort_transaction 1; return $?; }
-    YSH_TRANSACTION_FINAL_CHANGE_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-final-changes.XXXXXX") || { ysh_abort_transaction 1; return $?; }
-    YSH_TRANSACTION_COMMITTED_INPUT_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-committed-inputs.XXXXXX") || { ysh_abort_transaction 1; return $?; }
-    YSH_TRANSACTION_COMMITTED_OLD_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-committed-old.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_DIR=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/ysh-tx.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_INPUT_LIST=$YSH_TRANSACTION_DIR/inputs
+    YSH_TRANSACTION_NEW_LIST=$YSH_TRANSACTION_DIR/new
+    YSH_TRANSACTION_SNAPSHOT_LIST=$YSH_TRANSACTION_DIR/snapshots
+    YSH_TRANSACTION_IDENTITY_LIST=$YSH_TRANSACTION_DIR/identities
+    YSH_TRANSACTION_REPORT=$YSH_TRANSACTION_DIR/report
+    YSH_TRANSACTION_CALL_LOG=$YSH_TRANSACTION_DIR/call_log
+    YSH_TRANSACTION_OUTPUT=$YSH_TRANSACTION_DIR/output
+    YSH_TRANSACTION_CHANGE_LIST=$YSH_TRANSACTION_DIR/changes
+    YSH_TRANSACTION_FINAL_CHANGE_LIST=$YSH_TRANSACTION_DIR/final_changes
+    YSH_TRANSACTION_COMMITTED_INPUT_LIST=$YSH_TRANSACTION_DIR/committed_inputs
+    YSH_TRANSACTION_COMMITTED_OLD_LIST=$YSH_TRANSACTION_DIR/committed_olds
+    : > "$YSH_TRANSACTION_INPUT_LIST"
+    : > "$YSH_TRANSACTION_NEW_LIST"
+    : > "$YSH_TRANSACTION_SNAPSHOT_LIST"
+    : > "$YSH_TRANSACTION_IDENTITY_LIST"
+    : > "$YSH_TRANSACTION_REPORT"
+    : > "$YSH_TRANSACTION_CALL_LOG"
+    : > "$YSH_TRANSACTION_OUTPUT"
+    : > "$YSH_TRANSACTION_CHANGE_LIST"
+    : > "$YSH_TRANSACTION_FINAL_CHANGE_LIST"
+    : > "$YSH_TRANSACTION_COMMITTED_INPUT_LIST"
+    : > "$YSH_TRANSACTION_COMMITTED_OLD_LIST"
 
     YSH_SAVED_IFS=$IFS
     IFS='
@@ -617,16 +661,16 @@ ysh_run_edit_transaction() {
         fi
         case "$YSH_TRANSACTION_INPUT" in
         */*)
-            YSH_TRANSACTION_DIR=${YSH_TRANSACTION_INPUT%/*}
+            YSH_TRANSACTION_INPUT_DIR=${YSH_TRANSACTION_INPUT%/*}
             YSH_TRANSACTION_NAME=${YSH_TRANSACTION_INPUT##*/}
-            [ -n "$YSH_TRANSACTION_DIR" ] || YSH_TRANSACTION_DIR=/
+            [ -n "$YSH_TRANSACTION_INPUT_DIR" ] || YSH_TRANSACTION_INPUT_DIR=/
             ;;
         *)
-            YSH_TRANSACTION_DIR=.
+            YSH_TRANSACTION_INPUT_DIR=.
             YSH_TRANSACTION_NAME=$YSH_TRANSACTION_INPUT
             ;;
         esac
-        if ! YSH_TRANSACTION_PHYSICAL_DIR=$(CDPATH='' cd -- "$YSH_TRANSACTION_DIR" 2>/dev/null && pwd -P); then
+        if ! YSH_TRANSACTION_PHYSICAL_DIR=$(CDPATH='' cd -- "$YSH_TRANSACTION_INPUT_DIR" 2>/dev/null && pwd -P); then
             ysh_error "could not resolve input directory: $YSH_TRANSACTION_INPUT"
             ysh_abort_transaction 1
             return $?
@@ -646,11 +690,7 @@ ysh_run_edit_transaction() {
         printf '%s\n' "$YSH_TRANSACTION_IDENTITY" >> "$YSH_TRANSACTION_IDENTITY_LIST"
         printf '%s\n' "$YSH_TRANSACTION_INPUT" >> "$YSH_TRANSACTION_INPUT_LIST"
         if [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ]; then
-            if ! YSH_TRANSACTION_SNAPSHOT=$(umask 077 && mktemp "${TMPDIR:-/tmp}/ysh-snapshot.XXXXXX") 2>/dev/null; then
-                ysh_error "could not create source snapshot for: $YSH_TRANSACTION_INPUT"
-                ysh_abort_transaction 1
-                return $?
-            fi
+            YSH_TRANSACTION_SNAPSHOT="$YSH_TRANSACTION_DIR/snap.$YSH_TRANSACTION_FILE_COUNT"
             printf '%s\n' "$YSH_TRANSACTION_SNAPSHOT" >> "$YSH_TRANSACTION_SNAPSHOT_LIST"
             if ! cp "$YSH_TRANSACTION_INPUT" "$YSH_TRANSACTION_SNAPSHOT"; then
                 ysh_error "could not snapshot input file: $YSH_TRANSACTION_INPUT"
@@ -755,12 +795,12 @@ ${YSH_TRANSACTION_SNAPSHOT}"
     YSH_TRANSACTION_STATUS=0
     YSH_TRANSACTION_COMMITTING=1
     while IFS= read -r YSH_TRANSACTION_INPUT && IFS= read -r YSH_TRANSACTION_NEW <&4 &&
-        IFS= read -r YSH_TRANSACTION_CHANGED <&5 && IFS= read -r YSH_TRANSACTION_OLD <&6; do
+        IFS= read -r YSH_TRANSACTION_CHANGED <&5 && IFS= read -r YSH_TRANSACTION_SNAPSHOT <&6; do
         if [ "$YSH_TRANSACTION_CHANGED" -eq 0 ]; then
             continue
         fi
         if [ -L "$YSH_TRANSACTION_INPUT" ] || [ ! -f "$YSH_TRANSACTION_INPUT" ] ||
-            ! cmp -s "$YSH_TRANSACTION_OLD" "$YSH_TRANSACTION_INPUT"; then
+            ! cmp -s "$YSH_TRANSACTION_SNAPSHOT" "$YSH_TRANSACTION_INPUT"; then
             ysh_error "transaction input changed before replacement: $YSH_TRANSACTION_INPUT"
             YSH_TRANSACTION_STATUS=1
             break
@@ -771,9 +811,9 @@ ${YSH_TRANSACTION_SNAPSHOT}"
             break
         fi
         printf '%s\n' "$YSH_TRANSACTION_INPUT" >> "$YSH_TRANSACTION_COMMITTED_INPUT_LIST"
-        printf '%s\n' "$YSH_TRANSACTION_OLD" >> "$YSH_TRANSACTION_COMMITTED_OLD_LIST"
+        printf '%s\n' "$YSH_TRANSACTION_SNAPSHOT" >> "$YSH_TRANSACTION_COMMITTED_OLD_LIST"
     done < "$YSH_TRANSACTION_INPUT_LIST" 4< "$YSH_TRANSACTION_NEW_LIST" 5< "$YSH_TRANSACTION_CHANGE_LIST" \
-        6< "$YSH_TRANSACTION_OLD_LIST"
+        6< "$YSH_TRANSACTION_SNAPSHOT_LIST"
     if [ "$YSH_TRANSACTION_STATUS" -ne 0 ]; then
         ysh_rollback_transaction || :
         YSH_TRANSACTION_COMMITTING=0
@@ -784,6 +824,26 @@ ${YSH_TRANSACTION_SNAPSHOT}"
     YSH_TRANSACTION_COMMITTING=0
     ysh_emit_transaction_log "$YSH_TRANSACTION_REPORT"
     ysh_close_transaction
+}
+
+ysh_push_positional() {
+    YSH_POSITIONAL_COUNT=$((YSH_POSITIONAL_COUNT + 1))
+    if [ "$YSH_POSITIONAL_COUNT" -eq 1 ]; then
+        YSH_POSITIONAL_ONE=$1
+    elif [ "$YSH_POSITIONAL_COUNT" -eq 2 ]; then
+        YSH_POSITIONAL_TWO=$1
+    else
+        case "$1" in
+        *'
+'*) YSH_POSITIONAL_REST_HAS_NEWLINE=1 ;;
+        esac
+        if [ -z "$YSH_POSITIONAL_REST" ]; then
+            YSH_POSITIONAL_REST=$1
+        else
+            YSH_POSITIONAL_REST="${YSH_POSITIONAL_REST}
+$1"
+        fi
+    fi
 }
 
 ysh_main() {
@@ -1122,23 +1182,7 @@ ysh_main() {
         --)
             shift
             while [ "$#" -gt 0 ]; do
-                YSH_POSITIONAL_COUNT=$((YSH_POSITIONAL_COUNT + 1))
-                if [ "$YSH_POSITIONAL_COUNT" -eq 1 ]; then
-                    YSH_POSITIONAL_ONE=$1
-                elif [ "$YSH_POSITIONAL_COUNT" -eq 2 ]; then
-                    YSH_POSITIONAL_TWO=$1
-                else
-                    case "$1" in
-                    *'
-'*) YSH_POSITIONAL_REST_HAS_NEWLINE=1 ;;
-                    esac
-                    if [ -z "$YSH_POSITIONAL_REST" ]; then
-                        YSH_POSITIONAL_REST=$1
-                    else
-                        YSH_POSITIONAL_REST="${YSH_POSITIONAL_REST}
-$1"
-                    fi
-                fi
+                ysh_push_positional "$1"
                 shift
             done
             ;;
@@ -1160,23 +1204,7 @@ $1"
                     ;;
                 esac
             fi
-            YSH_POSITIONAL_COUNT=$((YSH_POSITIONAL_COUNT + 1))
-            if [ "$YSH_POSITIONAL_COUNT" -eq 1 ]; then
-                YSH_POSITIONAL_ONE=$1
-            elif [ "$YSH_POSITIONAL_COUNT" -eq 2 ]; then
-                YSH_POSITIONAL_TWO=$1
-            else
-                case "$1" in
-                *'
-'*) YSH_POSITIONAL_REST_HAS_NEWLINE=1 ;;
-                esac
-                if [ -z "$YSH_POSITIONAL_REST" ]; then
-                    YSH_POSITIONAL_REST=$1
-                else
-                    YSH_POSITIONAL_REST="${YSH_POSITIONAL_REST}
-$1"
-                fi
-            fi
+            ysh_push_positional "$1"
             shift
             ;;
         esac

@@ -1,43 +1,3 @@
-function presentation_comment_position(value,    i, char, previous, quote, escaped, braces, brackets) {
-    if (!index(value, "#")) {
-        return 0
-    }
-    quote = ""
-    escaped = 0
-    braces = 0
-    brackets = 0
-    for (i = 1; i <= length(value); i++) {
-        char = substr(value, i, 1)
-        previous = i > 1 ? substr(value, i - 1, 1) : ""
-        if (quote != "") {
-            if (escaped) {
-                escaped = 0
-            } else if (quote == "\"" && char == "\\") {
-                escaped = 1
-            } else if (quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
-                i++
-            } else if (char == quote) {
-                quote = ""
-            }
-            continue
-        }
-        if (char == "\"" || char == SQ) {
-            quote = char
-        } else if (char == "{") {
-            braces++
-        } else if (char == "}" && braces > 0) {
-            braces--
-        } else if (char == "[") {
-            brackets++
-        } else if (char == "]" && brackets > 0) {
-            brackets--
-        } else if (char == "#" && braces == 0 && brackets == 0 && (i == 1 || previous ~ /[[:space:]]/)) {
-            return i
-        }
-    }
-    return 0
-}
-
 function presentation_plain_safe(value,    lowered, i, char, byte) {
     lowered = tolower(value)
     if (value == "" || value ~ /^[[:space:]]/ || value ~ /[[:space:]]$/) {
@@ -285,11 +245,7 @@ function presentation_track_owned_span(node,    line, end, i) {
     return 1
 }
 
-function presentation_track_sequence_reorder(target, source) {
-    return presentation_track_collection_reorder(target, source, "sequence")
-}
-
-function presentation_track_collection_reorder(target, source, kind,    parent, header, raw, text, target_end, serial, count, i, j, child, origin, found, previous_end, key) {
+function presentation_track_collection_reorder(target, source, kind,    parent, header, raw, text, target_end, serial, count, i, child, origin, found, previous_end, key, origin_index, seen) {
     if (node_kind[target] != kind || node_kind[source] != kind) {
         return 0
     }
@@ -317,6 +273,7 @@ function presentation_track_collection_reorder(target, source, kind,    parent, 
             return 0
         }
         presentation_original_start[serial, child] = presentation_attached_start(child, previous_end + 1)
+        origin_index[child] = i
         previous_end = presentation_span_end(child)
     }
     target_end = presentation_span_end(target)
@@ -324,19 +281,11 @@ function presentation_track_collection_reorder(target, source, kind,    parent, 
         child = kind == "mapping" ? mapping_child[source, i] : sequence_child[source, i]
         origin = node_origin[child]
         key = kind == "mapping" ? mapping_key[source, i] : ""
-        found = 0
-        for (j = 1; j <= count; j++) {
-            if ((kind == "mapping" ? mapping_child[target, j] : sequence_child[target, j]) == origin &&
-                (kind != "mapping" || mapping_key[target, j] == key) &&
-                !(serial SUBSEP origin in presentation_reorder_seen)) {
-                found = j
-                presentation_reorder_seen[serial, origin] = 1
-                break
-            }
-        }
-        if (!found) {
+        found = (origin in origin_index) ? origin_index[origin] : 0
+        if (!found || (kind == "mapping" && mapping_key[target, found] != key) || (origin in seen)) {
             return 0
         }
+        seen[origin] = 1
         presentation_reorder_start[header, i] = presentation_original_start[serial, origin]
         if (found < count) {
             presentation_reorder_end[header, i] = presentation_original_start[serial, kind == "mapping" ? mapping_child[target, found + 1] : sequence_child[target, found + 1]] - 1
@@ -396,17 +345,14 @@ function presentation_track_sequence_append(target, source,    parent, header, f
     return 1
 }
 
-function presentation_track_mapping_reorder(target, source) {
-    return presentation_track_collection_reorder(target, source, "mapping")
-}
-
 function presentation_track_mapping_append(target, source,    first, after, raw, indent, i, child, origin, item, key) {
     if (node_kind[target] != "mapping" || node_kind[source] != "mapping" ||
         mapping_count[target] == 0 || mapping_count[source] <= mapping_count[target]) {
         return 0
     }
     for (i = 1; i <= mapping_count[target]; i++) {
-        if (mapping_key[source, i] != mapping_key[target, i] || mapping_merge[source, i] != mapping_merge[target, i]) {
+        if (mapping_key[source, i] != mapping_key[target, i] ||
+            (((source SUBSEP i) in mapping_merge) != ((target SUBSEP i) in mapping_merge))) {
             return 0
         }
         child = mapping_child[source, i]
@@ -446,7 +392,7 @@ function presentation_track_replace(target, source,    line, raw, resolved_sourc
         return
     }
     if (node_kind[target] == "sequence" && node_kind[resolved_source] == "sequence") {
-        if (presentation_track_sequence_reorder(target, resolved_source)) {
+        if (presentation_track_collection_reorder(target, resolved_source, "sequence")) {
             return
         }
         if (presentation_track_sequence_append(target, resolved_source)) {
@@ -456,7 +402,7 @@ function presentation_track_replace(target, source,    line, raw, resolved_sourc
         return
     }
     if (node_kind[target] == "mapping" && node_kind[resolved_source] == "mapping") {
-        if (presentation_track_mapping_reorder(target, resolved_source)) {
+        if (presentation_track_collection_reorder(target, resolved_source, "mapping")) {
             return
         }
         if (presentation_track_mapping_append(target, resolved_source)) {
@@ -765,8 +711,10 @@ function emit_preserved_input(start_line, end_line,    line, i, replacement_end)
         end_line = NR
     }
     for (line = start_line; line <= end_line; line++) {
-        for (i = 1; i <= presentation_comment_before_count[line]; i++) {
-            emit_yaml_comment(presentation_comment_before_value[line, i], presentation_comment_before_indent[line, i])
+        if (line in presentation_comment_before_count) {
+            for (i = 1; i <= presentation_comment_before_count[line]; i++) {
+                emit_yaml_comment(presentation_comment_before_value[line, i], presentation_comment_before_indent[line, i])
+            }
         }
         if (line in presentation_deleted_line) {
         } else if (line in presentation_line_node) {
@@ -781,14 +729,20 @@ function emit_preserved_input(start_line, end_line,    line, i, replacement_end)
         if (line in presentation_reorder_count) {
             emit_presented_reorder(line)
         }
-        for (i = 1; i <= presentation_sequence_insert_count[line]; i++) {
-            emit_presented_sequence_insert(presentation_sequence_insert_node[line, i], presentation_sequence_insert_indent[line, i])
+        if (line in presentation_sequence_insert_count) {
+            for (i = 1; i <= presentation_sequence_insert_count[line]; i++) {
+                emit_presented_sequence_insert(presentation_sequence_insert_node[line, i], presentation_sequence_insert_indent[line, i])
+            }
         }
-        for (i = 1; i <= presentation_insert_count[line]; i++) {
-            emit_presented_insert(presentation_insert_key[line, i], presentation_insert_node[line, i], presentation_insert_indent[line, i])
+        if (line in presentation_insert_count) {
+            for (i = 1; i <= presentation_insert_count[line]; i++) {
+                emit_presented_insert(presentation_insert_key[line, i], presentation_insert_node[line, i], presentation_insert_indent[line, i])
+            }
         }
-        for (i = 1; i <= presentation_comment_after_count[line]; i++) {
-            emit_yaml_comment(presentation_comment_after_value[line, i], presentation_comment_after_indent[line, i])
+        if (line in presentation_comment_after_count) {
+            for (i = 1; i <= presentation_comment_after_count[line]; i++) {
+                emit_yaml_comment(presentation_comment_after_value[line, i], presentation_comment_after_indent[line, i])
+            }
         }
     }
 }
@@ -836,7 +790,7 @@ function source_edit_compile(start_line, end_line, file,    line, run_start, run
             for (i = line; i <= replacement_end; i++) {
                 if ((i != line && i in presentation_line_node) ||
                     i in presentation_deleted_line || i in presentation_reorder_count ||
-                    ((presentation_sequence_insert_count[i] || presentation_insert_count[i]) && i != replacement_end)) {
+                    (((i in presentation_sequence_insert_count) || (i in presentation_insert_count)) && i != replacement_end)) {
                     presentation_possible = 0
                     return source_edit_abort(file)
                 }
@@ -857,8 +811,8 @@ function source_edit_compile(start_line, end_line, file,    line, run_start, run
             }
             comment_replace = 0
             for (i = run_start; i <= run_end; i++) {
-                if (presentation_comment_before_count[i] || presentation_comment_after_count[i] ||
-                    presentation_sequence_insert_count[i] || presentation_insert_count[i]) comment_replace = 1
+                if ((i in presentation_comment_before_count) || (i in presentation_comment_after_count) ||
+                    (i in presentation_sequence_insert_count) || (i in presentation_insert_count)) comment_replace = 1
             }
             source_edit_add(comment_replace ? "replace" : "delete", run_start, run_end)
             line = run_end
@@ -867,10 +821,10 @@ function source_edit_compile(start_line, end_line, file,    line, run_start, run
         if (line in presentation_reorder_count) {
             source_edit_add("reorder", line, line)
         }
-        if (presentation_sequence_insert_count[line] || presentation_insert_count[line]) {
+        if ((line in presentation_sequence_insert_count) || (line in presentation_insert_count)) {
             source_edit_add("insert", line, line)
         }
-        if (presentation_comment_before_count[line] || presentation_comment_after_count[line]) {
+        if ((line in presentation_comment_before_count) || (line in presentation_comment_after_count)) {
             source_edit_add("insert", line, line)
         }
     }

@@ -34,26 +34,37 @@ if ! grep -q 'node limit exceeded' "$ERROR"; then
 fi
 
 start=$(date +%s)
-rss_kb=0
+elapsed=
+rss_kb=
 case "$(uname -s)" in
 Darwin)
-    /usr/bin/time -l "$YSH_BINARY" --max-nodes "$((SCALE_NODES * 2 + 10))" --json '.items | length' "$INPUT" > "$OUTPUT" 2> "$TIME_OUTPUT"
-    rss_bytes=$(awk '/maximum resident set size/ { print $1; exit }' "$TIME_OUTPUT")
-    rss_kb=$((rss_bytes / 1024))
+    LC_ALL=C /usr/bin/time -l "$YSH_BINARY" --max-nodes "$((SCALE_NODES * 2 + 10))" --json '.items | length' "$INPUT" > "$OUTPUT" 2> "$TIME_OUTPUT"
+    elapsed=$(LC_ALL=C awk '$2 == "real" { print $1; exit }' "$TIME_OUTPUT")
+    rss_bytes=$(LC_ALL=C awk '/maximum resident set size/ { print $1; exit }' "$TIME_OUTPUT")
+    if [ -n "$rss_bytes" ]; then
+        rss_kb=$((rss_bytes / 1024))
+    fi
     ;;
 *)
-    /usr/bin/time -v -o "$TIME_OUTPUT" "$YSH_BINARY" --max-nodes "$((SCALE_NODES * 2 + 10))" --json '.items | length' "$INPUT" > "$OUTPUT" 2> "$ERROR"
-    rss_kb=$(awk -F ': *' '/Maximum resident set size/ { print $2; exit }' "$TIME_OUTPUT")
+    LC_ALL=C /usr/bin/time -v -o "$TIME_OUTPUT" "$YSH_BINARY" --max-nodes "$((SCALE_NODES * 2 + 10))" --json '.items | length' "$INPUT" > "$OUTPUT" 2> "$ERROR"
+    elapsed=$(LC_ALL=C awk -F ': *' '/Elapsed \(wall clock\) time/ {
+        n = split($2, parts, ":")
+        if (n == 3) printf "%.2f\n", parts[1] * 3600 + parts[2] * 60 + parts[3]
+        else if (n == 2) printf "%.2f\n", parts[1] * 60 + parts[2]
+        else print $2
+        exit
+    }' "$TIME_OUTPUT")
+    rss_kb=$(LC_ALL=C awk -F ': *' '/Maximum resident set size/ { print $2; exit }' "$TIME_OUTPUT")
     ;;
 esac
 finish=$(date +%s)
-elapsed=$((finish - start))
+[ -n "$elapsed" ] || elapsed=$((finish - start))
 
 if [ "$(cat "$OUTPUT")" != "$SCALE_NODES" ]; then
     printf 'Scale query returned %s instead of %s.\n' "$(cat "$OUTPUT")" "$SCALE_NODES" >&2
     exit 1
 fi
-if [ "$elapsed" -gt "$MAX_SECONDS" ]; then
+if [ "$(LC_ALL=C awk -v e="$elapsed" -v m="$MAX_SECONDS" 'BEGIN { print (e + 0 > m + 0) ? 1 : 0 }')" -eq 1 ]; then
     printf 'Scale query took %ss; contract is at most %ss.\n' "$elapsed" "$MAX_SECONDS" >&2
     exit 1
 fi
@@ -94,4 +105,4 @@ if [ "$("$YSH_BINARY" --max-nodes "$((SCALE_DOCUMENTS * 10 + 10))" --document "$
 fi
 
 bytes=$(wc -c < "$INPUT" | tr -d ' ')
-printf 'Scale contract: %s payload nodes, %s bytes, %ss, %s KiB RSS; strict diff and %s documents pass\n' "$SCALE_NODES" "$bytes" "$elapsed" "$rss_kb" "$SCALE_DOCUMENTS"
+printf 'Scale contract: %s payload nodes, %s bytes, %ss, %s KiB RSS; strict diff and %s documents pass\n' "$SCALE_NODES" "$bytes" "$elapsed" "${rss_kb:-0}" "$SCALE_DOCUMENTS"
