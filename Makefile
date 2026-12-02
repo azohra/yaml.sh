@@ -37,6 +37,7 @@ docs-check: ysh
 	@./test/docs.sh
 	@./test/guidance.sh
 	@./test/operator-manifest.sh
+	@node --check _static/_www/js/site.js
 	@node --check _static/_www/docs/docs.js
 
 operator-manifest: ysh

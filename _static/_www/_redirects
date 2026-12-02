@@ -1,3 +1,5 @@
 /get /install 301
 /documentation /docs/ 301
+/documentation/* /docs/:splat 301
+/docs/supported_yml /docs/yaml-support/ 301
 /docs/supported_yml/ /docs/yaml-support/ 301

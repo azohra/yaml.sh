@@ -9,6 +9,6 @@
     next
 }
 /data-ysh-version/ && version != "" {
-    sub(/data-ysh-version>[^<]*</, "data-ysh-version>v" version "<")
+    gsub(/data-ysh-version>[^<]*</, "data-ysh-version>v" version "<")
 }
 { print }

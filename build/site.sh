@@ -33,3 +33,23 @@ YSH_DOCS_OUTPUT="$ROOT/.release/site/docs" ./build/docs.sh
 find .release/site -name '*.md' -delete
 awk -v version="${tag#v}" -v sha256="$sha" -f build/docbuilder.awk _static/_www/install > .release/site/install
 awk -v version="${tag#v}" -f build/docbuilder.awk _static/_www/index.html > .release/site/index.html
+
+{
+    printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>'
+    printf '%s\n' '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+    printf '  <url><loc>https://yaml.azohra.com/</loc></url>\n'
+    printf '  <url><loc>https://yaml.azohra.com/story/</loc></url>\n'
+    printf '  <url><loc>https://yaml.azohra.com/docs/</loc></url>\n'
+    for doc_page in .release/site/docs/*/index.html; do
+        [ -f "$doc_page" ] || continue
+        slug=$(basename "$(dirname "$doc_page")")
+        printf '  <url><loc>https://yaml.azohra.com/docs/%s/</loc></url>\n' "$slug"
+    done
+    printf '%s\n' '</urlset>'
+} > .release/site/sitemap.xml
+
+cat > .release/site/robots.txt <<'EOF'
+User-agent: *
+Allow: /
+Sitemap: https://yaml.azohra.com/sitemap.xml
+EOF

@@ -20,7 +20,46 @@ for page_source in "$SOURCE"/*.md; do
     fi
 done
 
-node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$PUBLISHED/search-index.json"
+node -e '
+const fs = require("fs");
+const path = require("path");
+const index = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const publishedDir = process.argv[2];
+if (!Array.isArray(index) || index.length < 14) {
+  throw new Error("search-index.json must contain page and section entries");
+}
+let hasCurl = false;
+let hasAnchor = false;
+let hasRootDot = false;
+for (const entry of index) {
+  if (
+    typeof entry.title !== "string" ||
+    typeof entry.section !== "string" ||
+    typeof entry.url !== "string" ||
+    typeof entry.text !== "string"
+  ) {
+    throw new Error("search-index.json entry missing required string fields");
+  }
+  if (entry.text.includes("--- ---") || /\|[-: ]+\|/.test(entry.text)) {
+    throw new Error(`table divider leaked into search index: ${entry.url}`);
+  }
+  if (entry.text.includes("curl")) hasCurl = true;
+  if (entry.text.includes(". selects the document root.")) hasRootDot = true;
+  if (entry.url.includes("#")) {
+    hasAnchor = true;
+    const [pagePath, anchor] = entry.url.split("#");
+    const rel = pagePath.replace(/^\/docs\//, "");
+    const htmlFile = path.join(publishedDir, rel, "index.html");
+    const html = fs.readFileSync(htmlFile, "utf8");
+    if (!html.includes(`id="${anchor}"`)) {
+      throw new Error(`search-index.json anchor not found in HTML: ${entry.url}`);
+    }
+  }
+}
+if (!hasCurl) throw new Error("search-index.json did not index code blocks (missing curl)");
+if (!hasAnchor) throw new Error("search-index.json has no section anchors");
+if (!hasRootDot) throw new Error("search-index.json stripped leading dot from prose");
+' "$PUBLISHED/search-index.json" "$PUBLISHED"
 
 if ! awk -v version=9.9.9 -f "$ROOT/build/docbuilder.awk" "$ROOT/_static/_www/index.html" | grep -Fq 'data-ysh-version>v9.9.9'; then
     printf '%s\n' 'Homepage release text is not generated from the published version.' >&2
@@ -60,15 +99,17 @@ done
 # Restore the normal site build with the artifact's own SHA-256.
 "$ROOT/build/site.sh" >/dev/null
 
-CACHE_KEY=$(sed -n 's|.*css/style\.css?\(v=[0-9.][0-9.]*\).*|\1|p' "$ROOT/_static/_www/index.html" | head -n 1)
+CACHE_KEY=$(awk 'match($0, /\/css\/base\.css\?v=[0-9.]+/) { s = substr($0, RSTART, RLENGTH); sub(/^.*\?/, "", s); print s; exit }' "$ROOT/_static/_www/index.html")
 if [ -z "$CACHE_KEY" ]; then
-    printf '%s\n' 'Homepage no longer carries a stylesheet cache key (css/style.css?v=...).' >&2
+    printf '%s\n' 'Homepage no longer carries a base stylesheet cache key (/css/base.css?v=...).' >&2
     exit 1
 fi
-if ! grep -Fq "css/style.css?$CACHE_KEY" "$STORY/index.html"; then
-    printf 'Story stylesheet cache key does not match the homepage key %s.\n' "$CACHE_KEY" >&2
-    exit 1
-fi
+for checked_page in "$STORY/index.html" "$GENERATED/404.html" "$PUBLISHED"/*.html "$PUBLISHED"/*/index.html; do
+    if ! grep -Fq "/css/base.css?$CACHE_KEY" "$checked_page"; then
+        printf 'Stylesheet cache key in %s does not match the homepage key %s.\n' "$checked_page" "$CACHE_KEY" >&2
+        exit 1
+    fi
+done
 
 if grep -En 'docsify|cdn\.jsdelivr|href="#/|theme\.css' "$PUBLISHED"/*.html "$PUBLISHED"/*/index.html >/dev/null; then
     printf '%s\n' 'Generated documentation still references the retired runtime renderer.' >&2
@@ -106,7 +147,7 @@ if grep -Fq 'A real parser this time' "$ROOT/_static/_www/index.html"; then
     printf '%s\n' 'Homepage reintroduced retired tagline copy.' >&2
     exit 1
 fi
-if grep -Fq 'transform: rotate(1.25deg)' "$ROOT/_static/_www/css/style.css"; then
+if grep -Fq 'transform: rotate(1.25deg)' "$ROOT/_static/_www/css"/*.css; then
     printf '%s\n' 'Stylesheet reintroduced the retired rotated-card transform.' >&2
     exit 1
 fi
@@ -172,12 +213,33 @@ if grep -En 'scroll-behavior:[[:space:]]*smooth' "$PUBLISHED/docs.css" >/dev/nul
     exit 1
 fi
 
-for asset in "$ROOT/_static/_www/brand/hero.svg" "$ROOT/_static/_www/brand/og.svg" "$ROOT/_static/_www/og.png" "$STORY/story.css" "$PUBLISHED/docs.css" "$PUBLISHED/docs.js"; do
+for asset in \
+    "$ROOT/_static/_www/brand/hero.svg" \
+    "$ROOT/_static/_www/brand/og.svg" \
+    "$ROOT/_static/_www/og.png" \
+    "$STORY/story.css" \
+    "$PUBLISHED/docs.css" \
+    "$PUBLISHED/docs.js" \
+    "$GENERATED/404.html" \
+    "$GENERATED/favicon.svg" \
+    "$GENERATED/js/site.js" \
+    "$GENERATED/sitemap.xml" \
+    "$GENERATED/robots.txt"; do
     if [ ! -s "$asset" ]; then
         printf 'Missing documentation asset: %s\n' "$asset" >&2
         exit 1
     fi
 done
+
+if ! grep -Fq 'https://yaml.azohra.com/' "$GENERATED/sitemap.xml" ||
+    ! grep -Fq 'https://yaml.azohra.com/docs/getting-started/' "$GENERATED/sitemap.xml"; then
+    printf '%s\n' 'Generated sitemap.xml is missing expected site URLs.' >&2
+    exit 1
+fi
+if ! grep -Fq 'Sitemap: https://yaml.azohra.com/sitemap.xml' "$GENERATED/robots.txt"; then
+    printf '%s\n' 'Generated robots.txt is missing its Sitemap directive.' >&2
+    exit 1
+fi
 
 for brand_source in "$ROOT/_static/_www/brand/hero.svg" "$ROOT/_static/_www/brand/og.svg"; do
     if ! grep -Fq 'YAML in shell' "$brand_source" || grep -Eqi 'yq energy|v[0-9]+\.[0-9]+' "$brand_source"; then
@@ -186,7 +248,7 @@ for brand_source in "$ROOT/_static/_www/brand/hero.svg" "$ROOT/_static/_www/bran
     fi
 done
 
-for source in "$GENERATED/index.html" "$STORY/index.html" "$PUBLISHED"/*.html "$PUBLISHED"/*/index.html; do
+for source in "$GENERATED/index.html" "$GENERATED/404.html" "$STORY/index.html" "$PUBLISHED"/*.html "$PUBLISHED"/*/index.html; do
     awk -v source="$source" '
     {
         line = $0
