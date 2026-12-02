@@ -8,22 +8,21 @@
   </defs>
   <rect width="1200" height="420" rx="18" fill="#101410"/>
   <rect width="1200" height="420" rx="18" fill="url(#grid)"/>
-  <path d="M62 73h92v92H62z" fill="#d8ff45"/>
-  <path d="M62 73h92v92H62z" fill="none" stroke="#101410" stroke-width="5" transform="translate(7 7)" opacity=".25"/>
-  <text x="108" y="139" text-anchor="middle" fill="#101410" font-family="ui-monospace,monospace" font-size="62" font-weight="900">Y</text>
-  <text x="61" y="249" fill="#f5f1e8" font-family="ui-sans-serif,system-ui,sans-serif" font-size="106" font-weight="850" letter-spacing="-7">YAML<tspan fill="#d8ff45">.sh</tspan></text>
+  <rect x="62" y="64" width="92" height="92" rx="8" fill="#d8ff45"/>
+  <text x="108" y="130" text-anchor="middle" fill="#101410" font-family="'SF Mono',Menlo,Consolas,ui-monospace,monospace" font-size="60" font-weight="800">Y</text>
+  <text x="61" y="249" fill="#f5f1e8" font-family="'SF Pro Display',-apple-system,Helvetica,Arial,sans-serif" font-size="104" font-weight="800" letter-spacing="-4">YAML<tspan fill="#d8ff45">.sh</tspan></text>
   <path d="M64 280h470" stroke="#d8ff45" stroke-width="7"/>
-  <text x="64" y="330" fill="#a8b2a3" font-family="ui-monospace,monospace" font-size="27" font-weight="700">YAML in shell. No, really.</text>
+  <text x="64" y="330" fill="#a8b2a3" font-family="'SF Mono',Menlo,Consolas,ui-monospace,monospace" font-size="27" font-weight="700">YAML in shell. No, really.</text>
   <g transform="translate(640 73)">
     <rect width="500" height="274" rx="12" fill="#1a211a" stroke="#445040" stroke-width="2"/>
     <path d="M0 54h500" stroke="#445040"/>
     <circle cx="27" cy="27" r="8" fill="#d8ff45"/>
     <circle cx="54" cy="27" r="8" fill="#71806b"/>
     <circle cx="81" cy="27" r="8" fill="#71806b"/>
-    <text x="27" y="112" fill="#d8ff45" font-family="ui-monospace,monospace" font-size="23" font-weight="800">$</text>
-    <text x="56" y="112" fill="#f5f1e8" font-family="ui-monospace,monospace" font-size="21">ysh --diff '.image.tag="stable"' app.yml</text>
-    <text x="27" y="170" fill="#d8ff45" font-family="ui-monospace,monospace" font-size="25" font-weight="850">- tag: old    # keep me</text>
-    <text x="27" y="210" fill="#f5f1e8" font-family="ui-monospace,monospace" font-size="25" font-weight="850">+ tag: stable # keep me</text>
-    <text x="27" y="249" fill="#8e9b89" font-family="ui-monospace,monospace" font-size="16">one file · /bin/sh + awk</text>
+    <text x="27" y="110" fill="#d8ff45" font-family="'SF Mono',Menlo,Consolas,ui-monospace,monospace" font-size="18" font-weight="800">$</text>
+    <text x="48" y="110" fill="#f5f1e8" font-family="'SF Mono',Menlo,Consolas,ui-monospace,monospace" font-size="16" font-weight="700">ysh --diff '.image.tag="stable"' app.yml</text>
+    <text x="27" y="168" fill="#d8ff45" font-family="'SF Mono',Menlo,Consolas,ui-monospace,monospace" font-size="22" font-weight="700" xml:space="preserve">- tag: old<tspan x="228"># keep me</tspan></text>
+    <text x="27" y="208" fill="#f5f1e8" font-family="'SF Mono',Menlo,Consolas,ui-monospace,monospace" font-size="22" font-weight="700" xml:space="preserve">+ tag: stable<tspan x="228"># keep me</tspan></text>
+    <text x="27" y="249" fill="#8e9b89" font-family="'SF Mono',Menlo,Consolas,ui-monospace,monospace" font-size="16" font-weight="700">one file · /bin/sh + awk</text>
   </g>
 </svg>

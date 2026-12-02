@@ -1,16 +1,37 @@
 /*
   Referrer-Policy: strict-origin-when-cross-origin
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'
 
 /install
   Content-Type: text/plain; charset=utf-8
   Cache-Control: public, max-age=0, must-revalidate
-  X-Content-Type-Options: nosniff
 
-/*.css
-  Cache-Control: public, max-age=0, must-revalidate
+/css/*
+  Cache-Control: public, max-age=604800
+
+/js/*
+  Cache-Control: public, max-age=604800
+
+/story/*.css
+  Cache-Control: public, max-age=604800
+
+/docs/*.css
+  Cache-Control: public, max-age=604800
 
 /docs/*.js
-  Cache-Control: public, max-age=0, must-revalidate
+  Cache-Control: public, max-age=604800
 
 /docs/*.json
   Cache-Control: public, max-age=0, must-revalidate
+
+/brand/*
+  Cache-Control: public, max-age=86400
+
+/og.png
+  Cache-Control: public, max-age=86400
+
+/favicon.*
+  Cache-Control: public, max-age=604800

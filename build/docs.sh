@@ -6,7 +6,27 @@ ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 SOURCE=$ROOT/_static/_www/docs
 DOCS=${YSH_DOCS_OUTPUT:-$ROOT/.release/site/docs}
 RENDERER=$ROOT/build/docs-page.awk
-PAGES='README getting-started recipes queries contracts operators documents output yq-compatibility yaml-support security migration internals development'
+
+# Single canonical ordered manifest: group|page|nav label.
+MANIFEST=$(
+    printf '%s;' \
+        'Start|README|Overview' \
+        'Start|getting-started|Install & quick start' \
+        'Start|recipes|Recipes' \
+        'Use|queries|Query language' \
+        'Use|operators|Operator reference' \
+        'Use|documents|Editing files' \
+        'Use|output|Output formats' \
+        'Reference|contracts|Validate, patch & convert' \
+        'Reference|yaml-support|YAML support' \
+        'Reference|yq-compatibility|yq compatibility' \
+        'Reference|security|Security & limits' \
+        'Build|internals|How it works' \
+        'Build|development|Development' \
+        'Build|migration|Migration'
+)
+MANIFEST=${MANIFEST%;}
+PAGES=$(printf '%s\n' "$MANIFEST" | tr ';' '\n' | awk -F'|' '{ print $2 }')
 
 mkdir -p "$DOCS"
 
@@ -26,6 +46,10 @@ description_for() {
     migration) printf '%s\n' 'Move scripts from the pre-v1 interface.' ;;
     internals) printf '%s\n' 'Follow YAML from source text into the node graph.' ;;
     development) printf '%s\n' 'Build, test, and extend the portable implementation.' ;;
+    *)
+        printf 'docs.sh: missing description for page: %s\n' "$1" >&2
+        return 1
+        ;;
     esac
 }
 
@@ -39,12 +63,17 @@ for page in $PAGES; do
         mkdir -p "$DOCS/$slug"
         output_file=$DOCS/$slug/index.html
     fi
-    title=$(sed -n 's/^# //p' "$source_file" | head -n 1)
+    title=$(awk '/^# / { print substr($0, 3); exit }' "$source_file")
+    if [ -z "$title" ]; then
+        printf 'docs.sh: missing top-level heading in %s\n' "$source_file" >&2
+        exit 1
+    fi
     description=$(description_for "$page")
     awk \
         -v page_slug="$slug" \
         -v page_title="$title" \
         -v page_description="$description" \
+        -v page_manifest="$MANIFEST" \
         -f "$RENDERER" "$source_file" > "$output_file"
 done
 
