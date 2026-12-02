@@ -58,7 +58,27 @@ function json_float(value,    lowered) {
     return value
 }
 
-function emit_json(node,    resolved, stack_key, i, collection, key, child, lowered) {
+function json_scalar_text(resolved,    lowered) {
+    if (node_type[resolved] == "null") {
+        return "null"
+    }
+    if (node_type[resolved] == "bool") {
+        lowered = tolower(node_value[resolved])
+        if (lowered == "true" || lowered == "false") {
+            return lowered
+        }
+        return json_quote(node_value[resolved])
+    }
+    if (node_type[resolved] == "int" && node_value[resolved] ~ /^[-+]?(0|[1-9][0-9_]*|0b[01_]+|0o[0-7_]+|0x[0-9a-fA-F_]+)$/) {
+        return json_integer(node_value[resolved])
+    }
+    if (node_type[resolved] == "float") {
+        return json_float(node_value[resolved])
+    }
+    return json_quote(node_value[resolved])
+}
+
+function emit_json(node,    resolved, stack_key, i, collection, key, child) {
     resolved = resolve_alias(node)
     stack_key = resolved
     if ((node_kind[resolved] == "mapping" || node_kind[resolved] == "sequence") && (stack_key in json_stack)) {
@@ -66,22 +86,7 @@ function emit_json(node,    resolved, stack_key, i, collection, key, child, lowe
     }
 
     if (node_kind[resolved] == "scalar") {
-        if (node_type[resolved] == "null") {
-            printf "null"
-        } else if (node_type[resolved] == "bool") {
-            lowered = tolower(node_value[resolved])
-            if (lowered == "true" || lowered == "false") {
-                printf "%s", lowered
-            } else {
-                printf "%s", json_quote(node_value[resolved])
-            }
-        } else if (node_type[resolved] == "int" && node_value[resolved] ~ /^[-+]?(0|[1-9][0-9_]*|0b[01_]+|0o[0-7_]+|0x[0-9a-fA-F_]+)$/) {
-            printf "%s", json_integer(node_value[resolved])
-        } else if (node_type[resolved] == "float") {
-            printf "%s", json_float(node_value[resolved])
-        } else {
-            printf "%s", json_quote(node_value[resolved])
-        }
+        printf "%s", json_scalar_text(resolved)
         return
     }
 

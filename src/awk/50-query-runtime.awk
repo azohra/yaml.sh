@@ -166,7 +166,7 @@ function expression_envsubst(value, options,    result, i, char, closing, name, 
                 if (index(options, " ne ") && is_set && ENVIRON[name] == "") {
                     fail("environment variable " name " is empty")
                 }
-                result = result ENVIRON[name]
+                result = result (is_set ? ENVIRON[name] : "")
             }
             i += closing + 2
             continue
@@ -189,7 +189,7 @@ function expression_envsubst(value, options,    result, i, char, closing, name, 
             if (index(options, " ne ") && (name in ENVIRON) && ENVIRON[name] == "") {
                 fail("environment variable " name " is empty")
             }
-            result = result ENVIRON[name]
+            result = result ((name in ENVIRON) ? ENVIRON[name] : "")
             i = start
         }
     }
@@ -273,7 +273,7 @@ function expression_pick_or_omit(node, choices, omit_mode,    result, selected, 
                 }
             }
         } else if (node_type[choice] == "int") {
-            j = node_value[choice] + 0
+            j = expression_numeric(choice)
             if (j >= 0 && j < sequence_count[node]) {
                 selected[j] = 1
                 if (!omit_mode) {
@@ -858,7 +858,7 @@ function expression_node_state_equal(left, right,    i) {
     return 1
 }
 
-function expression_replace_node(target, source,    clone, saved_parent, saved_edge, saved_line, saved_document, i, key, child) {
+function expression_replace_node(target, source,    clone, has_parent, saved_parent, has_edge, saved_edge, has_line, saved_line, has_document, saved_document, i, key, child) {
     expression_last_replace_changed = 0
     if (resolve_alias(target) == resolve_alias(source) && !(target in expression_missing_parent)) {
         return target
@@ -868,19 +868,23 @@ function expression_replace_node(target, source,    clone, saved_parent, saved_e
     }
     clone = expression_clone_node(source)
     presentation_track_replace(target, clone)
-    saved_parent = node_parent[target]
-    saved_edge = node_parent_edge[target]
-    saved_line = node_line[target]
-    saved_document = node_document[target]
+    has_parent = target in node_parent
+    if (has_parent) saved_parent = node_parent[target]
+    has_edge = target in node_parent_edge
+    if (has_edge) saved_edge = node_parent_edge[target]
+    has_line = target in node_line
+    if (has_line) saved_line = node_line[target]
+    has_document = target in node_document
+    if (has_document) saved_document = node_document[target]
     expression_clear_node(target)
     node_kind[target] = node_kind[clone]
     node_value[target] = node_value[clone]
     node_type[target] = node_type[clone]
     node_tag[target] = node_tag[clone]
-    node_line[target] = saved_line
-    node_document[target] = saved_document
-    node_parent[target] = saved_parent
-    node_parent_edge[target] = saved_edge
+    if (has_line) node_line[target] = saved_line
+    if (has_document) node_document[target] = saved_document
+    if (has_parent) node_parent[target] = saved_parent
+    if (has_edge) node_parent_edge[target] = saved_edge
     if (node_kind[clone] == "sequence") {
         for (i = 1; i <= sequence_count[clone]; i++) {
             child = sequence_child[clone, i]
@@ -1006,7 +1010,7 @@ function expression_follow_path(root, path_node, create,    path, current, segme
                 expression_path_was_missing = 1
             }
         } else {
-            path_index = node_value[segment] + 0
+            path_index = expression_numeric(segment)
             if (path_index < 0) {
                 fail("path indexes must be non-negative")
             }
@@ -1154,12 +1158,12 @@ function expression_set_alias(node, value,    document, target, parent) {
     if (target >= node) {
         fail("forward alias is not supported: " value)
     }
-    parent = node_parent[node]
+    parent = node_parent_of(node)
     while (parent) {
         if (parent == target) {
             fail("recursive alias: " value)
         }
-        parent = node_parent[parent]
+        parent = node_parent_of(parent)
     }
     expression_clear_node(node)
     node_kind[node] = "alias"
@@ -1438,11 +1442,31 @@ function expression_arithmetic(left, right, operator,    left_node, right_node, 
     fail("operator " operator " does not support " expression_type_name(left_node) " and " expression_type_name(right_node))
 }
 
-function expression_fingerprint(node,    resolved, result, i, collection, key, child, value) {
+function expression_fingerprint(node,    resolved, result, i, j, count, collection, key, child, value, type_name, sorted_key, num_text) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "scalar") {
+        type_name = node_type[resolved]
+        if (type_name == "null") {
+            return "s4:null0:"
+        }
+        if (type_name == "bool") {
+            value = tolower(node_value[resolved])
+            return "s4:bool" length(value) ":" value
+        }
+        if (type_name == "int" || type_name == "float") {
+            value = node_value[resolved]
+            if (tolower(value) ~ /\.(inf|nan)$/) {
+                num_text = tolower(value)
+                if (num_text == "+.inf") num_text = ".inf"
+                if (num_text == "+.nan" || num_text == "-.nan") num_text = ".nan"
+            } else {
+                num_text = sprintf("%.15g", expression_numeric(resolved) + 0)
+                if (num_text == "-0") num_text = "0"
+            }
+            return "s3:num" length(num_text) ":" num_text
+        }
         value = node_value[resolved]
-        return "s" length(node_type[resolved]) ":" node_type[resolved] length(value) ":" value
+        return "s" length(type_name) ":" type_name length(value) ":" value
     }
     if (node_kind[resolved] == "sequence") {
         result = "q" sequence_count[resolved] ":"
@@ -1453,9 +1477,19 @@ function expression_fingerprint(node,    resolved, result, i, collection, key, c
         return result
     }
     collection = mapping_key_set(resolved)
-    result = "m" collection_count[collection] ":"
-    for (i = 1; i <= collection_count[collection]; i++) {
+    count = collection_count[collection]
+    for (i = 1; i <= count; i++) {
         key = collection_key[collection, i]
+        j = i
+        while (j > 1 && key < sorted_key[j - 1]) {
+            sorted_key[j] = sorted_key[j - 1]
+            j--
+        }
+        sorted_key[j] = key
+    }
+    result = "m" count ":"
+    for (i = 1; i <= count; i++) {
+        key = sorted_key[i]
         child = mapping_lookup(resolved, key)
         value = expression_fingerprint(child)
         result = result length(key) ":" key length(value) ":" value
@@ -1490,13 +1524,19 @@ function expression_sort_less(left, right,    left_node, right_node, left_rank, 
     if (left_rank != right_rank) {
         return left_rank < right_rank
     }
-    if (left_rank == 2) {
-        return expression_numeric(left_node) < expression_numeric(right_node)
+    if (left_rank == 0) {
+        return 0
     }
-    if (left_rank <= 3) {
+    if (left_rank == 1) {
         left_value = tolower(node_value[left_node])
         right_value = tolower(node_value[right_node])
         return left_value < right_value
+    }
+    if (left_rank == 2) {
+        return expression_numeric(left_node) < expression_numeric(right_node)
+    }
+    if (left_rank == 3) {
+        return node_value[left_node] < node_value[right_node]
     }
     return expression_fingerprint(left_node) < expression_fingerprint(right_node)
 }
@@ -1523,17 +1563,16 @@ function expression_string_value(node,    resolved) {
     return node_value[resolved]
 }
 
-function expression_json_text(node,    resolved, result, i, collection, key) {
+function expression_json_text(node,    resolved, stack_key, result, i, collection, key) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "scalar") {
-        if (node_type[resolved] == "null") {
-            return "null"
-        }
-        if (node_type[resolved] == "bool" || node_type[resolved] == "int" || node_type[resolved] == "float") {
-            return node_value[resolved]
-        }
-        return json_quote(node_value[resolved])
+        return json_scalar_text(resolved)
     }
+    stack_key = resolved
+    if (stack_key in json_stack) {
+        fail("cyclic graph cannot be emitted as JSON")
+    }
+    json_stack[stack_key] = 1
     if (node_kind[resolved] == "sequence") {
         result = "["
         for (i = 1; i <= sequence_count[resolved]; i++) {
@@ -1542,6 +1581,7 @@ function expression_json_text(node,    resolved, result, i, collection, key) {
             }
             result = result expression_json_text(sequence_child[resolved, i])
         }
+        delete json_stack[stack_key]
         return result "]"
     }
     collection = mapping_key_set(resolved)
@@ -1553,32 +1593,46 @@ function expression_json_text(node,    resolved, result, i, collection, key) {
         }
         result = result json_quote(key) ":" expression_json_text(mapping_lookup(resolved, key))
     }
+    delete json_stack[stack_key]
     return result "}"
 }
 
-function expression_json_pretty_text(node, step, level,    resolved, result, i, collection, key, child_indent, prefix) {
+function expression_json_pretty_text(node, step, level,    resolved, stack_key, result, i, collection, key, child_indent, prefix) {
     if (step <= 0) return expression_json_text(node)
     resolved = resolve_alias(node)
-    if (node_kind[resolved] == "scalar") return expression_json_text(resolved)
+    if (node_kind[resolved] == "scalar") return json_scalar_text(resolved)
+    stack_key = resolved
+    if (stack_key in json_stack) {
+        fail("cyclic graph cannot be emitted as JSON")
+    }
+    json_stack[stack_key] = 1
     child_indent = yaml_spaces((level + 1) * step)
     prefix = yaml_spaces(level * step)
     if (node_kind[resolved] == "sequence") {
-        if (!sequence_count[resolved]) return "[]"
+        if (!sequence_count[resolved]) {
+            delete json_stack[stack_key]
+            return "[]"
+        }
         result = "[\n"
         for (i = 1; i <= sequence_count[resolved]; i++) {
             if (i > 1) result = result ",\n"
             result = result child_indent expression_json_pretty_text(sequence_child[resolved, i], step, level + 1)
         }
+        delete json_stack[stack_key]
         return result "\n" prefix "]"
     }
     collection = mapping_key_set(resolved)
-    if (!collection_count[collection]) return "{}"
+    if (!collection_count[collection]) {
+        delete json_stack[stack_key]
+        return "{}"
+    }
     result = "{\n"
     for (i = 1; i <= collection_count[collection]; i++) {
         key = collection_key[collection, i]
         if (i > 1) result = result ",\n"
         result = result child_indent json_quote(key) ": " expression_json_pretty_text(mapping_lookup(resolved, key), step, level + 1)
     }
+    delete json_stack[stack_key]
     return result "\n" prefix "}"
 }
 
@@ -1628,7 +1682,7 @@ function expression_yaml_flow_text(node,    resolved, result, i, key) {
     for (i = 1; i <= mapping_count[resolved]; i++) {
         if (i > 1) result = result ", "
         key = mapping_key[resolved, i]
-        key = presentation_plain_safe(key) ? key : json_quote(key)
+        key = mapping_merge[resolved, i] ? "<<" : (presentation_plain_safe(key) ? key : json_quote(key))
         result = result key ": " expression_yaml_flow_text(mapping_child[resolved, i])
     }
     return result "}"
@@ -1672,7 +1726,7 @@ function expression_yaml_text(node, indent, step,    resolved, result, i, key, c
         child = mapping_child[resolved, i]
         inline = expression_yaml_inline_text(child)
         if (result != "") result = result "\n"
-        key = presentation_plain_safe(key) ? key : json_quote(key)
+        key = mapping_merge[resolved, i] ? "<<" : (presentation_plain_safe(key) ? key : json_quote(key))
         if (inline != "") {
             result = result prefix key ": " inline
         } else {
@@ -1715,29 +1769,39 @@ function expression_split_string(value, delimiter, result,    position, found) {
     add_sequence(result, expression_scalar(value, "string"), 0)
 }
 
-function expression_regex_replace_all(value, pattern, replacement,    result, prefix, previous_nonempty) {
+function expression_regex_replace_all(value, pattern, replacement,    tag, open_marker, close_marker, copy, result, pos, end, open_len, close_len, prefix, matched, previous_nonempty) {
+    tag = ""
+    open_marker = SUBSEP "YSH_O" tag SUBSEP
+    close_marker = SUBSEP "YSH_C" tag SUBSEP
+    while (index(value, open_marker) || index(value, close_marker)) {
+        tag = tag "_"
+        open_marker = SUBSEP "YSH_O" tag SUBSEP
+        close_marker = SUBSEP "YSH_C" tag SUBSEP
+    }
+    copy = value
+    gsub(pattern, open_marker "&" close_marker, copy)
+    open_len = length(open_marker)
+    close_len = length(close_marker)
     result = ""
-    while (match(value, pattern)) {
-        prefix = substr(value, 1, RSTART - 1)
+    previous_nonempty = 0
+    while ((pos = index(copy, open_marker))) {
+        prefix = substr(copy, 1, pos - 1)
         result = result prefix
-        if (RLENGTH > 0) {
+        copy = substr(copy, pos + open_len)
+        end = index(copy, close_marker)
+        matched = substr(copy, 1, end - 1)
+        copy = substr(copy, end + close_len)
+        if (length(matched) > 0) {
             result = result replacement
-            value = substr(value, RSTART + RLENGTH)
             previous_nonempty = 1
         } else {
-            if (!previous_nonempty || RSTART > 1) {
+            if (!previous_nonempty || length(prefix) > 0) {
                 result = result replacement
             }
             previous_nonempty = 0
-            if (RSTART <= length(value)) {
-                result = result substr(value, RSTART, 1)
-                value = substr(value, RSTART + 1)
-            } else {
-                return result
-            }
         }
     }
-    return result value
+    return result copy
 }
 
 function expression_entry(key, value, key_type,    entry) {
@@ -1903,7 +1967,7 @@ function expression_utility_indent(expression, single, fallback, allow_zero,    
     if (expression_stream_count[stream] != 1) fail(expression_kind[expression] " requires one indentation value")
     node = resolve_alias(expression_stream_node[stream, 1])
     if (node_kind[node] != "scalar" || node_type[node] != "int") fail(expression_kind[expression] " indentation must be an integer")
-    value = node_value[node] + 0
+    value = expression_numeric(node)
     if (value < (allow_zero ? 0 : 1) || value > 9) fail(expression_kind[expression] " indentation must be " (allow_zero ? "0 through 9" : "1 through 9"))
     return value
 }

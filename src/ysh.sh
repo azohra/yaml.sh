@@ -35,11 +35,11 @@ Examples:
 
 Output:
   -p, --input-format FMT  yaml, json, toml, ini, xml, or auto
-  -o, --output FORMAT      value, raw, json, yaml, toml, ini, or xml
+  -o, --output FORMAT     value, raw, json, yaml, toml, ini, or xml
   -r, --raw-output        print scalar values without JSON quoting
       --json              emit JSON
   -y, --yaml-output       emit YAML
-  -I, --indent N         set YAML indentation from 1 through 9 (default: 2)
+  -I, --indent N          set YAML indentation from 1 through 9 (default: 2)
       --unwrap-scalar=BOOL
                           unwrap scalar values (default: true)
       --type              print the selected node type
@@ -119,6 +119,55 @@ ysh_set_input_format() {
     esac
 }
 
+ysh_edit_mode_flag() {
+    if [ "$YSH_CHECK" -eq 1 ]; then
+        printf '%s' '--check'
+    elif [ "$YSH_DIFF" -eq 1 ]; then
+        printf '%s' '--diff'
+    else
+        printf '%s' '--inplace'
+    fi
+}
+
+ysh_error_exit_code() {
+    if [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ]; then
+        return 2
+    fi
+    return 1
+}
+
+ysh_is_positive_int() {
+    case "$1" in
+    ""|*[!0-9]*) return 1 ;;
+    *[1-9]*) return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
+ysh_is_readable_path() {
+    [ -e "$1" ] && [ ! -d "$1" ]
+}
+
+ysh_validate_readable_file() {
+    if [ ! -e "$2" ] || [ -d "$2" ]; then
+        ysh_error "$1 does not exist: $2"
+        return 1
+    fi
+    if [ ! -r "$2" ]; then
+        ysh_error "$1 is not readable: $2"
+        return 1
+    fi
+    return 0
+}
+
+ysh_normalize_awk_operand() {
+    case "$1" in
+    */*) YSH_AWK_OPERAND=$1 ;;
+    *=*|-?*) YSH_AWK_OPERAND=./$1 ;;
+    *) YSH_AWK_OPERAND=$1 ;;
+    esac
+}
+
 ysh_invoke_awk() {
     ysh_awk_program \
         -v output_mode="$YSH_OUTPUT_MODE" \
@@ -155,17 +204,45 @@ ysh_invoke_awk() {
 
 ysh_run_awk() {
     YSH_QUERY_TEXT=$YSH_QUERY
-    export YSH_QUERY_TEXT
+    YSH_LOGICAL_FILENAMES=
+    export YSH_QUERY_TEXT YSH_LOGICAL_FILENAMES
     YSH_COMBINED_FILES=0
     if { [ "$YSH_EVAL_ALL" -eq 1 ] || [ "$YSH_BATCH_FILES" -eq 1 ]; } && [ "$#" -gt 0 ]; then
         YSH_COMBINED_FILES=1
-        ysh_invoke_awk "$@"
+        YSH_COMBINED_USES_STDIN=0
+        YSH_COMBINED_ARG_COUNT=$#
+        while [ "$YSH_COMBINED_ARG_COUNT" -gt 0 ]; do
+            YSH_COMBINED_ARG=$1
+            shift
+            if [ -z "$YSH_LOGICAL_INPUT_LIST" ]; then
+                if [ -z "$YSH_LOGICAL_FILENAMES" ]; then
+                    YSH_LOGICAL_FILENAMES=$YSH_COMBINED_ARG
+                else
+                    YSH_LOGICAL_FILENAMES="${YSH_LOGICAL_FILENAMES}
+${YSH_COMBINED_ARG}"
+                fi
+            fi
+            if [ "$YSH_COMBINED_ARG" = "-" ]; then
+                YSH_COMBINED_USES_STDIN=1
+                set -- "$@" /dev/fd/3
+            else
+                ysh_normalize_awk_operand "$YSH_COMBINED_ARG"
+                set -- "$@" "$YSH_AWK_OPERAND"
+            fi
+            YSH_COMBINED_ARG_COUNT=$((YSH_COMBINED_ARG_COUNT - 1))
+        done
+        if [ "$YSH_COMBINED_USES_STDIN" -eq 1 ]; then
+            ysh_invoke_awk "$@" 3<&0
+        else
+            ysh_invoke_awk "$@"
+        fi
     elif [ "$YSH_NULL_INPUT" -eq 1 ]; then
         ysh_invoke_awk /dev/null
     elif [ -z "$YSH_INPUT_FILE" ] || [ "$YSH_INPUT_FILE" = "-" ]; then
         ysh_invoke_awk /dev/fd/3 3<&0
     else
-        ysh_invoke_awk "$YSH_INPUT_FILE"
+        ysh_normalize_awk_operand "$YSH_INPUT_FILE"
+        ysh_invoke_awk "$YSH_AWK_OPERAND"
     fi
 }
 
@@ -182,24 +259,20 @@ ysh_run_files() {
     set -- $YSH_INPUT_FILES
     set +f
     IFS=$YSH_SAVED_IFS
-    if [ "$YSH_EVAL_ALL" -eq 1 ]; then
+    if [ "$YSH_EVAL_ALL" -eq 1 ] || [ "$YSH_EXPLAIN" -eq 0 ]; then
         for YSH_INPUT_FILE do
-            if [ "$YSH_INPUT_FILE" != "-" ] && [ ! -f "$YSH_INPUT_FILE" ]; then
-                ysh_error "input file does not exist: $YSH_INPUT_FILE"
+            if [ "$YSH_INPUT_FILE" != "-" ] && ! ysh_validate_readable_file "input file" "$YSH_INPUT_FILE"; then
                 return 1
             fi
         done
-        ysh_run_awk "$@"
-        return $?
-    fi
-    if [ "$YSH_EXPLAIN" -eq 0 ]; then
-        YSH_BATCH_FILES=1
+        if [ "$YSH_EVAL_ALL" -eq 0 ]; then
+            YSH_BATCH_FILES=1
+        fi
         ysh_run_awk "$@"
         return $?
     fi
     for YSH_INPUT_FILE do
-        if [ "$YSH_INPUT_FILE" != "-" ] && [ ! -f "$YSH_INPUT_FILE" ]; then
-            ysh_error "input file does not exist: $YSH_INPUT_FILE"
+        if [ "$YSH_INPUT_FILE" != "-" ] && ! ysh_validate_readable_file "input file" "$YSH_INPUT_FILE"; then
             YSH_FILES_STATUS=1
             YSH_FILE_INDEX=$((YSH_FILE_INDEX + 1))
             continue
@@ -298,27 +371,36 @@ ysh_split_transaction_output() {
             YSH_FRAME_WRITE=$YSH_FRAME_CHANGED
             YSH_FRAME_SEEN=1
             if [ "$YSH_FRAME_WRITE" -eq 1 ]; then
-                case "$YSH_FRAME_INPUT" in
-                */*)
-                    YSH_FRAME_DIR=${YSH_FRAME_INPUT%/*}
-                    YSH_FRAME_NAME=${YSH_FRAME_INPUT##*/}
-                    ;;
-                *)
-                    YSH_FRAME_DIR=.
-                    YSH_FRAME_NAME=$YSH_FRAME_INPUT
-                    ;;
-                esac
-                if ! YSH_FRAME_TARGET=$(umask 077 && mktemp "${YSH_FRAME_DIR}/.${YSH_FRAME_NAME}.ysh-new.XXXXXX") 2>/dev/null; then
-                    ysh_error "could not create candidate beside: $YSH_FRAME_INPUT"
-                    return 1
+                if [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ]; then
+                    if ! YSH_FRAME_TARGET=$(umask 077 && mktemp "${TMPDIR:-/tmp}/ysh-new.XXXXXX") 2>/dev/null; then
+                        ysh_error "could not create candidate for: $YSH_FRAME_INPUT"
+                        return 1
+                    fi
+                    printf '%s\n' "$YSH_FRAME_TARGET" >> "$YSH_TRANSACTION_NEW_LIST"
+                    printf '%s\n' "$YSH_FRAME_SNAPSHOT" >> "$YSH_TRANSACTION_OLD_LIST"
+                else
+                    case "$YSH_FRAME_INPUT" in
+                    */*)
+                        YSH_FRAME_DIR=${YSH_FRAME_INPUT%/*}
+                        YSH_FRAME_NAME=${YSH_FRAME_INPUT##*/}
+                        ;;
+                    *)
+                        YSH_FRAME_DIR=.
+                        YSH_FRAME_NAME=$YSH_FRAME_INPUT
+                        ;;
+                    esac
+                    if ! YSH_FRAME_TARGET=$(umask 077 && mktemp "${YSH_FRAME_DIR}/.${YSH_FRAME_NAME}.ysh-new.XXXXXX") 2>/dev/null; then
+                        ysh_error "could not create candidate beside: $YSH_FRAME_INPUT"
+                        return 1
+                    fi
+                    printf '%s\n' "$YSH_FRAME_TARGET" >> "$YSH_TRANSACTION_NEW_LIST"
+                    printf '%s\n' "$YSH_FRAME_SNAPSHOT" >> "$YSH_TRANSACTION_OLD_LIST"
+                    if ! cp -p "$YSH_FRAME_SNAPSHOT" "$YSH_FRAME_TARGET"; then
+                        ysh_error "could not preserve input metadata: $YSH_FRAME_INPUT"
+                        return 1
+                    fi
+                    : > "$YSH_FRAME_TARGET"
                 fi
-                printf '%s\n' "$YSH_FRAME_TARGET" >> "$YSH_TRANSACTION_NEW_LIST"
-                printf '%s\n' "$YSH_FRAME_SNAPSHOT" >> "$YSH_TRANSACTION_OLD_LIST"
-                if ! cp -p "$YSH_FRAME_SNAPSHOT" "$YSH_FRAME_TARGET"; then
-                    ysh_error "could not preserve input metadata: $YSH_FRAME_INPUT"
-                    return 1
-                fi
-                : > "$YSH_FRAME_TARGET"
             else
                 YSH_FRAME_TARGET=
                 printf '\n' >> "$YSH_TRANSACTION_NEW_LIST"
@@ -409,6 +491,15 @@ ysh_close_transaction() {
     trap - 0 1 2 3 15
 }
 
+ysh_abort_transaction() {
+    YSH_ABORT_STATUS=$1
+    ysh_close_transaction
+    if [ "$YSH_ABORT_STATUS" -eq 1 ] && { [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ]; }; then
+        return 2
+    fi
+    return "$YSH_ABORT_STATUS"
+}
+
 ysh_report_check() {
     YSH_CHECK_CHANGED_COUNT=0
     while IFS= read -r YSH_CHECK_INPUT && IFS= read -r YSH_CHECK_CHANGED <&4; do
@@ -482,24 +573,24 @@ ysh_run_edit_transaction() {
     ysh_reset_transaction_vars
     trap 'ysh_cleanup_transaction' 0
     trap 'ysh_interrupt_transaction' 1 2 3 15
-    YSH_TRANSACTION_INPUT_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-inputs.XXXXXX") || { ysh_close_transaction; return 1; }
-    YSH_TRANSACTION_NEW_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-new.XXXXXX") || { ysh_close_transaction; return 1; }
-    YSH_TRANSACTION_OLD_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-old.XXXXXX") || { ysh_close_transaction; return 1; }
-    YSH_TRANSACTION_SNAPSHOT_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-snapshots.XXXXXX") || { ysh_close_transaction; return 1; }
-    YSH_TRANSACTION_IDENTITY_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-identities.XXXXXX") || { ysh_close_transaction; return 1; }
-    YSH_TRANSACTION_REPORT=$(mktemp "${TMPDIR:-/tmp}/ysh-report.XXXXXX") || { ysh_close_transaction; return 1; }
-    YSH_TRANSACTION_CALL_LOG=$(mktemp "${TMPDIR:-/tmp}/ysh-call-log.XXXXXX") || { ysh_close_transaction; return 1; }
-    YSH_TRANSACTION_OUTPUT=$(mktemp "${TMPDIR:-/tmp}/ysh-output.XXXXXX") || { ysh_close_transaction; return 1; }
-    YSH_TRANSACTION_CHANGE_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-changes.XXXXXX") || { ysh_close_transaction; return 1; }
-    YSH_TRANSACTION_FINAL_CHANGE_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-final-changes.XXXXXX") || { ysh_close_transaction; return 1; }
-    YSH_TRANSACTION_COMMITTED_INPUT_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-committed-inputs.XXXXXX") || { ysh_close_transaction; return 1; }
-    YSH_TRANSACTION_COMMITTED_OLD_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-committed-old.XXXXXX") || { ysh_close_transaction; return 1; }
+    YSH_TRANSACTION_INPUT_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-inputs.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_NEW_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-new.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_OLD_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-old.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_SNAPSHOT_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-snapshots.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_IDENTITY_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-identities.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_REPORT=$(mktemp "${TMPDIR:-/tmp}/ysh-report.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_CALL_LOG=$(mktemp "${TMPDIR:-/tmp}/ysh-call-log.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_OUTPUT=$(mktemp "${TMPDIR:-/tmp}/ysh-output.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_CHANGE_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-changes.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_FINAL_CHANGE_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-final-changes.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_COMMITTED_INPUT_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-committed-inputs.XXXXXX") || { ysh_abort_transaction 1; return $?; }
+    YSH_TRANSACTION_COMMITTED_OLD_LIST=$(mktemp "${TMPDIR:-/tmp}/ysh-committed-old.XXXXXX") || { ysh_abort_transaction 1; return $?; }
 
     YSH_SAVED_IFS=$IFS
     IFS='
 '
     set -f
-    # Input filenames are stored one per line; embedded newlines are unsupported.
+    # Input filenames are stored one per line; embedded newlines are rejected before this function.
     # shellcheck disable=SC2086
     set -- $YSH_INPUT_FILES
     set +f
@@ -509,24 +600,20 @@ ysh_run_edit_transaction() {
     YSH_NORMALIZED_INPUT_FILES=
     YSH_OUTPUT_MODE=yaml
     for YSH_TRANSACTION_INPUT do
-        case "$YSH_TRANSACTION_INPUT" in
-        *'
-'*)
-            ysh_error "--inplace does not support newlines in filenames"
-            return 2
-            ;;
-        esac
         if [ "$YSH_TRANSACTION_INPUT" = "-" ]; then
-            ysh_error "--inplace requires real input files"
-            return 2
+            ysh_error "$(ysh_edit_mode_flag) requires real input files"
+            ysh_abort_transaction 2
+            return $?
         fi
         if [ -L "$YSH_TRANSACTION_INPUT" ]; then
-            ysh_error "--inplace refuses symbolic links: $YSH_TRANSACTION_INPUT"
-            return 2
+            ysh_error "$(ysh_edit_mode_flag) refuses symbolic links: $YSH_TRANSACTION_INPUT"
+            ysh_abort_transaction 2
+            return $?
         fi
         if [ ! -f "$YSH_TRANSACTION_INPUT" ]; then
             ysh_error "input file does not exist: $YSH_TRANSACTION_INPUT"
-            return 1
+            ysh_abort_transaction 1
+            return $?
         fi
         case "$YSH_TRANSACTION_INPUT" in
         */*)
@@ -541,7 +628,8 @@ ysh_run_edit_transaction() {
         esac
         if ! YSH_TRANSACTION_PHYSICAL_DIR=$(CDPATH='' cd -- "$YSH_TRANSACTION_DIR" 2>/dev/null && pwd -P); then
             ysh_error "could not resolve input directory: $YSH_TRANSACTION_INPUT"
-            return 1
+            ysh_abort_transaction 1
+            return $?
         fi
         YSH_TRANSACTION_IDENTITY=$YSH_TRANSACTION_PHYSICAL_DIR/$YSH_TRANSACTION_NAME
         case "$YSH_TRANSACTION_INPUT" in
@@ -550,22 +638,39 @@ ysh_run_edit_transaction() {
         esac
         while IFS= read -r YSH_TRANSACTION_EXISTING; do
             if [ "$YSH_TRANSACTION_EXISTING" = "$YSH_TRANSACTION_IDENTITY" ]; then
-                ysh_error "--inplace received the same input more than once: $YSH_TRANSACTION_INPUT"
-                return 2
+                ysh_error "$(ysh_edit_mode_flag) received the same input more than once: $YSH_TRANSACTION_INPUT"
+                ysh_abort_transaction 2
+                return $?
             fi
         done < "$YSH_TRANSACTION_IDENTITY_LIST"
         printf '%s\n' "$YSH_TRANSACTION_IDENTITY" >> "$YSH_TRANSACTION_IDENTITY_LIST"
         printf '%s\n' "$YSH_TRANSACTION_INPUT" >> "$YSH_TRANSACTION_INPUT_LIST"
-        YSH_SNAPSHOT_DIR=${YSH_TRANSACTION_INPUT%/*}
-        YSH_SNAPSHOT_NAME=${YSH_TRANSACTION_INPUT##*/}
-        if ! YSH_TRANSACTION_SNAPSHOT=$(umask 077 && mktemp "${YSH_SNAPSHOT_DIR}/.${YSH_SNAPSHOT_NAME}.ysh-snapshot.XXXXXX") 2>/dev/null; then
-            ysh_error "could not create source snapshot beside: $YSH_TRANSACTION_INPUT"
-            return 1
-        fi
-        printf '%s\n' "$YSH_TRANSACTION_SNAPSHOT" >> "$YSH_TRANSACTION_SNAPSHOT_LIST"
-        if ! cp -p "$YSH_TRANSACTION_INPUT" "$YSH_TRANSACTION_SNAPSHOT"; then
-            ysh_error "could not snapshot input file: $YSH_TRANSACTION_INPUT"
-            return 1
+        if [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ]; then
+            if ! YSH_TRANSACTION_SNAPSHOT=$(umask 077 && mktemp "${TMPDIR:-/tmp}/ysh-snapshot.XXXXXX") 2>/dev/null; then
+                ysh_error "could not create source snapshot for: $YSH_TRANSACTION_INPUT"
+                ysh_abort_transaction 1
+                return $?
+            fi
+            printf '%s\n' "$YSH_TRANSACTION_SNAPSHOT" >> "$YSH_TRANSACTION_SNAPSHOT_LIST"
+            if ! cp "$YSH_TRANSACTION_INPUT" "$YSH_TRANSACTION_SNAPSHOT"; then
+                ysh_error "could not snapshot input file: $YSH_TRANSACTION_INPUT"
+                ysh_abort_transaction 1
+                return $?
+            fi
+        else
+            YSH_SNAPSHOT_DIR=${YSH_TRANSACTION_INPUT%/*}
+            YSH_SNAPSHOT_NAME=${YSH_TRANSACTION_INPUT##*/}
+            if ! YSH_TRANSACTION_SNAPSHOT=$(umask 077 && mktemp "${YSH_SNAPSHOT_DIR}/.${YSH_SNAPSHOT_NAME}.ysh-snapshot.XXXXXX") 2>/dev/null; then
+                ysh_error "could not create source snapshot beside: $YSH_TRANSACTION_INPUT"
+                ysh_abort_transaction 1
+                return $?
+            fi
+            printf '%s\n' "$YSH_TRANSACTION_SNAPSHOT" >> "$YSH_TRANSACTION_SNAPSHOT_LIST"
+            if ! cp -p "$YSH_TRANSACTION_INPUT" "$YSH_TRANSACTION_SNAPSHOT"; then
+                ysh_error "could not snapshot input file: $YSH_TRANSACTION_INPUT"
+                ysh_abort_transaction 1
+                return $?
+            fi
         fi
         if [ -z "$YSH_NORMALIZED_INPUT_FILES" ]; then
             YSH_NORMALIZED_INPUT_FILES=$YSH_TRANSACTION_SNAPSHOT
@@ -578,7 +683,8 @@ ${YSH_TRANSACTION_SNAPSHOT}"
 
     if ! ysh_validate_transaction_inputs; then
         ysh_error "transaction aborted before evaluation"
-        return 1
+        ysh_abort_transaction 1
+        return $?
     fi
 
     YSH_SAVED_IFS=$IFS
@@ -597,30 +703,37 @@ ${YSH_TRANSACTION_SNAPSHOT}"
     if ! ysh_run_awk "$@" > "$YSH_TRANSACTION_OUTPUT" 2> "$YSH_TRANSACTION_CALL_LOG"; then
         ysh_emit_transaction_errors "$YSH_TRANSACTION_CALL_LOG"
         ysh_error "transaction aborted before writing any files"
-        if [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ] || [ "$YSH_PRESERVE_ONLY" -eq 1 ]; then
-            return 2
+        if [ "$YSH_PRESERVE_ONLY" -eq 1 ]; then
+            ysh_abort_transaction 2
+        else
+            ysh_abort_transaction 1
         fi
-        return 1
+        return $?
     fi
     if ! ysh_split_transaction_output; then
         ysh_error "transaction aborted before writing any files"
-        if [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ] || [ "$YSH_PRESERVE_ONLY" -eq 1 ]; then
-            return 2
+        if [ "$YSH_PRESERVE_ONLY" -eq 1 ]; then
+            ysh_abort_transaction 2
+        else
+            ysh_abort_transaction 1
         fi
-        return 1
+        return $?
     fi
     if ! ysh_finalize_edit_plan; then
         ysh_error "transaction aborted while finalizing the edit plan"
-        return 1
+        ysh_abort_transaction 1
+        return $?
     fi
     ysh_append_transaction_log
 
     if ! ysh_validate_transaction_inputs; then
         ysh_error "transaction aborted because an input changed; no files written"
-        if [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ] || [ "$YSH_PRESERVE_ONLY" -eq 1 ]; then
-            return 2
+        if [ "$YSH_PRESERVE_ONLY" -eq 1 ]; then
+            ysh_abort_transaction 2
+        else
+            ysh_abort_transaction 1
         fi
-        return 1
+        return $?
     fi
 
     if [ "$YSH_CHECK" -eq 1 ]; then
@@ -652,19 +765,20 @@ ${YSH_TRANSACTION_SNAPSHOT}"
             YSH_TRANSACTION_STATUS=1
             break
         fi
-        printf '%s\n' "$YSH_TRANSACTION_INPUT" >> "$YSH_TRANSACTION_COMMITTED_INPUT_LIST"
-        printf '%s\n' "$YSH_TRANSACTION_OLD" >> "$YSH_TRANSACTION_COMMITTED_OLD_LIST"
         if ! mv -f "$YSH_TRANSACTION_NEW" "$YSH_TRANSACTION_INPUT"; then
             ysh_error "could not replace input file: $YSH_TRANSACTION_INPUT"
             YSH_TRANSACTION_STATUS=1
             break
         fi
+        printf '%s\n' "$YSH_TRANSACTION_INPUT" >> "$YSH_TRANSACTION_COMMITTED_INPUT_LIST"
+        printf '%s\n' "$YSH_TRANSACTION_OLD" >> "$YSH_TRANSACTION_COMMITTED_OLD_LIST"
     done < "$YSH_TRANSACTION_INPUT_LIST" 4< "$YSH_TRANSACTION_NEW_LIST" 5< "$YSH_TRANSACTION_CHANGE_LIST" \
         6< "$YSH_TRANSACTION_OLD_LIST"
     if [ "$YSH_TRANSACTION_STATUS" -ne 0 ]; then
         ysh_rollback_transaction || :
         YSH_TRANSACTION_COMMITTING=0
-        return 1
+        ysh_abort_transaction 1
+        return $?
     fi
 
     YSH_TRANSACTION_COMMITTING=0
@@ -780,6 +894,21 @@ ysh_main() {
             esac
             shift
             ;;
+        --unwrap-scalar|--unwrapScalar)
+            if [ "$#" -lt 2 ]; then
+                ysh_error "--unwrap-scalar must be true or false"
+                return 2
+            fi
+            case "$2" in
+            true) YSH_UNWRAP_SCALAR=1 ;;
+            false) YSH_UNWRAP_SCALAR=0 ;;
+            *)
+                ysh_error "--unwrap-scalar must be true or false"
+                return 2
+                ;;
+            esac
+            shift 2
+            ;;
         --unwrap-scalar=*|--unwrapScalar=*)
             case "${1#*=}" in
             true) YSH_UNWRAP_SCALAR=1 ;;
@@ -847,8 +976,15 @@ ysh_main() {
             YSH_EXPLAIN=1
             shift
             ;;
-        --explain=json)
-            YSH_EXPLAIN=2
+        --explain=*)
+            case "${1#*=}" in
+            text) YSH_EXPLAIN=1 ;;
+            json) YSH_EXPLAIN=2 ;;
+            *)
+                ysh_error "unsupported explain format: ${1#*=}"
+                return 2
+                ;;
+            esac
             shift
             ;;
         --security-disable-env-ops)
@@ -875,6 +1011,21 @@ ysh_main() {
             --generate-patch) YSH_PATCH_TARGET_FILE=$2 ;;
             esac
             shift 2
+            ;;
+        --schema=*|--apply-patch=*|--merge-patch=*|--generate-patch=*)
+            YSH_OPT_NAME=${1%%=*}
+            YSH_OPT_VALUE=${1#*=}
+            if [ -z "$YSH_OPT_VALUE" ]; then
+                ysh_error "$YSH_OPT_NAME requires a file"
+                return 2
+            fi
+            case "$YSH_OPT_NAME" in
+            --schema) YSH_SCHEMA_FILE=$YSH_OPT_VALUE ;;
+            --apply-patch) YSH_PATCH_FILE=$YSH_OPT_VALUE ;;
+            --merge-patch) YSH_MERGE_PATCH_FILE=$YSH_OPT_VALUE ;;
+            --generate-patch) YSH_PATCH_TARGET_FILE=$YSH_OPT_VALUE ;;
+            esac
+            shift
             ;;
         --shuffle-seed)
             if [ "$#" -lt 2 ]; then
@@ -915,6 +1066,17 @@ ysh_main() {
             YSH_ALL_DOCUMENTS=0
             shift 2
             ;;
+        -d=*|--document=*)
+            YSH_DOCUMENT=${1#*=}
+            case "$YSH_DOCUMENT" in
+            ""|*[!0-9]*)
+                ysh_error "document index must be a non-negative integer"
+                return 2
+                ;;
+            esac
+            YSH_ALL_DOCUMENTS=0
+            shift
+            ;;
         --all-documents)
             YSH_ALL_DOCUMENTS=1
             shift
@@ -924,18 +1086,30 @@ ysh_main() {
                 ysh_error "$1 requires a positive integer"
                 return 2
             fi
-            case "$2" in
-            ""|*[!0-9]*|0)
+            if ! ysh_is_positive_int "$2"; then
                 ysh_error "$1 requires a positive integer"
                 return 2
-                ;;
-            esac
+            fi
             case "$1" in
             --max-input-bytes) YSH_MAX_INPUT_BYTES=$2 ;;
             --max-nodes) YSH_MAX_NODES=$2 ;;
             --max-depth) YSH_MAX_DEPTH=$2 ;;
             esac
             shift 2
+            ;;
+        --max-input-bytes=*|--max-nodes=*|--max-depth=*)
+            YSH_OPT_NAME=${1%%=*}
+            YSH_OPT_VALUE=${1#*=}
+            if ! ysh_is_positive_int "$YSH_OPT_VALUE"; then
+                ysh_error "$YSH_OPT_NAME requires a positive integer"
+                return 2
+            fi
+            case "$YSH_OPT_NAME" in
+            --max-input-bytes) YSH_MAX_INPUT_BYTES=$YSH_OPT_VALUE ;;
+            --max-nodes) YSH_MAX_NODES=$YSH_OPT_VALUE ;;
+            --max-depth) YSH_MAX_DEPTH=$YSH_OPT_VALUE ;;
+            esac
+            shift
             ;;
         -V|--version)
             printf "v%s\n" "$YSH_VERSION"
@@ -968,7 +1142,7 @@ $1"
                 shift
             done
             ;;
-        -*)
+        -?*)
             ysh_error "unknown option: $1"
             return 2
             ;;
@@ -1015,7 +1189,8 @@ $1"
             YSH_INPUT_FILE=$YSH_POSITIONAL_TWO
             ;;
         *)
-            if [ -f "$YSH_POSITIONAL_ONE" ] && [ "${YSH_POSITIONAL_TWO#.}" != "$YSH_POSITIONAL_TWO" ]; then
+            if { ysh_is_readable_path "$YSH_POSITIONAL_ONE" || [ "$YSH_POSITIONAL_ONE" = "-" ]; } &&
+                [ "${YSH_POSITIONAL_TWO#.}" != "$YSH_POSITIONAL_TWO" ]; then
                 YSH_INPUT_FILE=$YSH_POSITIONAL_ONE
                 YSH_QUERY=$YSH_POSITIONAL_TWO
             else
@@ -1025,7 +1200,7 @@ $1"
             ;;
         esac
     elif [ "$YSH_POSITIONAL_COUNT" -eq 1 ]; then
-        if [ -f "$YSH_POSITIONAL_ONE" ] || [ "$YSH_POSITIONAL_ONE" = "-" ]; then
+        if ysh_is_readable_path "$YSH_POSITIONAL_ONE" || [ "$YSH_POSITIONAL_ONE" = "-" ]; then
             YSH_INPUT_FILE=$YSH_POSITIONAL_ONE
         else
             case "$YSH_POSITIONAL_ONE" in
@@ -1035,9 +1210,11 @@ $1"
         fi
     fi
 
-    if [ -n "$YSH_INPUT_FILE" ] && [ "$YSH_INPUT_FILE" != "-" ] && [ ! -f "$YSH_INPUT_FILE" ]; then
-        ysh_error "input file does not exist: $YSH_INPUT_FILE"
-        return 1
+    if [ -n "$YSH_INPUT_FILE" ] && [ "$YSH_INPUT_FILE" != "-" ]; then
+        if ! ysh_validate_readable_file "input file" "$YSH_INPUT_FILE"; then
+            ysh_error_exit_code
+            return $?
+        fi
     fi
     if [ -n "$YSH_INPUT_FILE" ]; then
         YSH_INPUT_FILENAME=$YSH_INPUT_FILE
@@ -1053,22 +1230,29 @@ $1"
         esac
     fi
     for YSH_CONTRACT_FILE in "$YSH_SCHEMA_FILE" "$YSH_PATCH_FILE" "$YSH_MERGE_PATCH_FILE" "$YSH_PATCH_TARGET_FILE"; do
-        if [ -n "$YSH_CONTRACT_FILE" ] && [ ! -f "$YSH_CONTRACT_FILE" ]; then
-            ysh_error "contract file does not exist: $YSH_CONTRACT_FILE"
-            return 1
+        if [ -n "$YSH_CONTRACT_FILE" ]; then
+            if ! ysh_validate_readable_file "contract file" "$YSH_CONTRACT_FILE"; then
+                ysh_error_exit_code
+                return $?
+            fi
         fi
     done
 
-    if [ "$YSH_INPLACE" -eq 1 ]; then
-        case "$YSH_INPUT_FILE" in
-        *'
-'*)
-            ysh_error "--inplace does not support newlines in filenames"
+    YSH_HAS_NEWLINE_FILENAME=0
+    case "$YSH_INPUT_FILE" in
+    *'
+'*) YSH_HAS_NEWLINE_FILENAME=1 ;;
+    esac
+    if [ "$YSH_POSITIONAL_REST_HAS_NEWLINE" -eq 1 ]; then
+        YSH_HAS_NEWLINE_FILENAME=1
+    fi
+    if [ "$YSH_HAS_NEWLINE_FILENAME" -eq 1 ]; then
+        if [ "$YSH_INPLACE" -eq 1 ] || [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ]; then
+            ysh_error "$(ysh_edit_mode_flag) does not support newlines in filenames"
             return 2
-            ;;
-        esac
-        if [ "$YSH_POSITIONAL_REST_HAS_NEWLINE" -eq 1 ]; then
-            ysh_error "--inplace does not support newlines in filenames"
+        fi
+        if [ -n "$YSH_POSITIONAL_REST" ]; then
+            ysh_error "multiple inputs do not support newlines in filenames"
             return 2
         fi
     fi
@@ -1121,11 +1305,11 @@ ${YSH_POSITIONAL_REST}"
     fi
     if [ "$YSH_INPLACE" -eq 1 ]; then
         if [ "$YSH_NULL_INPUT" -eq 1 ]; then
-            ysh_error "--inplace cannot be combined with --null-input"
+            ysh_error "$(ysh_edit_mode_flag) cannot be combined with --null-input"
             return 2
         fi
         if [ -z "$YSH_INPUT_FILE" ] || [ "$YSH_INPUT_FILE" = "-" ]; then
-            ysh_error "--inplace requires an input file"
+            ysh_error "$(ysh_edit_mode_flag) requires an input file"
             return 2
         fi
         if [ -z "$YSH_INPUT_FILES" ]; then

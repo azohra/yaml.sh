@@ -295,7 +295,8 @@ function schema_type_matches(instance, wanted,    node, number) {
     if (wanted == "number") return node_kind[node] == "scalar" && (node_type[node] == "int" || node_type[node] == "float")
     if (wanted == "integer") {
         if (node_kind[node] != "scalar" || (node_type[node] != "int" && node_type[node] != "float")) return 0
-        number = node_value[node] + 0
+        if (node_type[node] == "float" && tolower(node_value[node]) ~ /\.(inf|nan)$/) return 0
+        number = expression_numeric(node)
         return number == int(number)
     }
     return 0
@@ -337,13 +338,16 @@ function schema_number(node, keyword,    resolved) {
     if (node_kind[resolved] != "scalar" || (node_type[resolved] != "int" && node_type[resolved] != "float")) {
         fail("JSON Schema " keyword " must be a number")
     }
-    return node_value[resolved] + 0
+    return expression_numeric(resolved)
 }
 
 function schema_nonnegative_integer(node, keyword,    resolved, value) {
     resolved = resolve_alias(node)
-    value = node_value[resolved] + 0
-    if (node_kind[resolved] != "scalar" || (node_type[resolved] != "int" && node_type[resolved] != "float") || value < 0 || value != int(value)) {
+    if (node_kind[resolved] != "scalar" || (node_type[resolved] != "int" && node_type[resolved] != "float")) {
+        fail("JSON Schema " keyword " must be a non-negative integer")
+    }
+    value = expression_numeric(resolved)
+    if (value < 0 || value != int(value)) {
         fail("JSON Schema " keyword " must be a non-negative integer")
     }
     return value
@@ -622,8 +626,11 @@ function schema_validate(instance, schema, errors, instance_path, schema_path, r
         }
     }
 
-    if (node_kind[resolved_instance] == "scalar" && (node_type[resolved_instance] == "int" || node_type[resolved_instance] == "float")) {
-        number = node_value[resolved_instance] + 0
+    if (node_kind[resolved_instance] == "scalar" && (node_type[resolved_instance] == "int" || node_type[resolved_instance] == "float") &&
+        (mapping_lookup(resolved_schema, "minimum") || mapping_lookup(resolved_schema, "maximum") ||
+         mapping_lookup(resolved_schema, "exclusiveMinimum") || mapping_lookup(resolved_schema, "exclusiveMaximum") ||
+         mapping_lookup(resolved_schema, "multipleOf"))) {
+        number = expression_numeric(resolved_instance)
         if (!schema_check_bound(resolved_schema, "minimum", number, "min", 0, errors, instance_path, schema_path, "number is below the minimum")) valid = 0
         if (!schema_check_bound(resolved_schema, "maximum", number, "max", 0, errors, instance_path, schema_path, "number is above the maximum")) valid = 0
         if (!schema_check_bound(resolved_schema, "exclusiveMinimum", number, "exclusive-min", 0, errors, instance_path, schema_path, "number is not above the exclusive minimum")) valid = 0

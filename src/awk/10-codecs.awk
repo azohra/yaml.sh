@@ -151,7 +151,7 @@ function codec_props_scalar(value,    escaped) {
     return escaped
 }
 
-function codec_props_walk(node, path,    resolved, result, i, child, next_path, key) {
+function codec_props_walk(node, path,    resolved, result, i, child, next_path, key, collection) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "scalar") {
         if (path == "") fail("properties encoding requires a mapping or sequence root")
@@ -165,12 +165,12 @@ function codec_props_walk(node, path,    resolved, result, i, child, next_path, 
         }
         return result
     }
-    for (i = 1; i <= mapping_count[resolved]; i++) {
-        if (mapping_merge[resolved, i]) continue
-        key = mapping_key[resolved, i]
+    collection = mapping_key_set(resolved)
+    for (i = 1; i <= collection_count[collection]; i++) {
+        key = collection_key[collection, i]
         if (index(key, "\n") || index(key, "\r") || index(key, "=")) fail("property keys cannot contain newlines or equals signs")
         next_path = path == "" ? key : path "." key
-        child = mapping_child[resolved, i]
+        child = mapping_lookup(resolved, key)
         result = result codec_props_walk(child, next_path)
     }
     return result
@@ -271,7 +271,7 @@ function codec_delimited_row(node, separator,    resolved, result, i) {
     return result
 }
 
-function codec_delimited_encode(node, separator,    resolved, first, result, i, j, row, child, emitted) {
+function codec_delimited_encode(node, separator,    resolved, first, result, i, j, row, child, collection, key) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] != "sequence") fail("CSV and TSV encoding requires an array")
     if (!sequence_count[resolved]) return ""
@@ -279,20 +279,20 @@ function codec_delimited_encode(node, separator,    resolved, first, result, i, 
     if (node_kind[first] == "scalar") return codec_delimited_row(resolved, separator)
     result = ""
     if (node_kind[first] == "mapping") {
-        for (j = 1; j <= mapping_count[first]; j++) {
-            if (mapping_merge[first, j]) continue
-            if (result != "") result = result separator
-            result = result codec_delimited_cell(expression_scalar(mapping_key[first, j], "string"), separator)
+        collection = mapping_key_set(first)
+        for (j = 1; j <= collection_count[collection]; j++) {
+            key = collection_key[collection, j]
+            if (j > 1) result = result separator
+            result = result codec_delimited_cell(expression_scalar(key, "string"), separator)
         }
         for (i = 1; i <= sequence_count[resolved]; i++) {
             row = resolve_alias(sequence_child[resolved, i])
             if (node_kind[row] != "mapping") fail("CSV and TSV object rows must be homogeneous")
             result = result "\n"
-            emitted = 0
-            for (j = 1; j <= mapping_count[first]; j++) {
-                if (mapping_merge[first, j]) continue
-                if (emitted++) result = result separator
-                child = mapping_lookup(row, mapping_key[first, j])
+            for (j = 1; j <= collection_count[collection]; j++) {
+                key = collection_key[collection, j]
+                if (j > 1) result = result separator
+                child = mapping_lookup(row, key)
                 result = result codec_delimited_cell(child ? child : expression_scalar("", "string"), separator)
             }
         }
@@ -885,23 +885,50 @@ function codec_toml_key(value) {
     return value ~ /^[A-Za-z0-9_-]+$/ ? value : json_quote(value)
 }
 
-function codec_toml_inline(node,    resolved, result, i, key) {
+function codec_toml_scalar(resolved,    lowered, value) {
+    if (substr(node_tag[resolved], 1, 6) == "!toml/") return node_value[resolved]
+    if (node_type[resolved] == "string") return "\"" json_escape(node_value[resolved]) "\""
+    if (node_type[resolved] == "null") fail("TOML has no null value")
+    if (node_type[resolved] == "bool") {
+        lowered = tolower(node_value[resolved])
+        if (lowered == "true" || lowered == "false") return lowered
+        return "\"" json_escape(node_value[resolved]) "\""
+    }
+    if (node_type[resolved] == "int" && node_value[resolved] ~ /^[-+]?(0|[1-9][0-9_]*|0b[01_]+|0o[0-7_]+|0x[0-9a-fA-F_]+)$/) {
+        return json_integer(node_value[resolved])
+    }
+    if (node_type[resolved] == "float") {
+        value = node_value[resolved]
+        gsub(/_/, "", value)
+        lowered = tolower(value)
+        if (lowered == ".inf" || lowered == "+.inf") return "inf"
+        if (lowered == "-.inf") return "-inf"
+        if (lowered == ".nan" || lowered == "+.nan" || lowered == "-.nan") return "nan"
+        if (substr(value, 1, 1) == "+") value = substr(value, 2)
+        if (substr(value, 1, 1) == ".") value = "0" value
+        else if (substr(value, 1, 2) == "-.") value = "-0" substr(value, 2)
+        if (value ~ /\.$/) value = value "0"
+        return value
+    }
+    if (node_type[resolved] == "timestamp") return node_value[resolved]
+    return "\"" json_escape(node_value[resolved]) "\""
+}
+
+function codec_toml_inline(node,    resolved, result, i, key, collection) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "scalar") {
-        if (substr(node_tag[resolved], 1, 6) == "!toml/") return node_value[resolved]
-        if (node_type[resolved] == "string") return "\"" json_escape(node_value[resolved]) "\""
-        if (node_type[resolved] == "null") fail("TOML has no null value")
-        return node_value[resolved]
+        return codec_toml_scalar(resolved)
     }
     if (node_kind[resolved] == "sequence") {
         result = "["
         for (i = 1; i <= sequence_count[resolved]; i++) result = result (i > 1 ? ", " : "") codec_toml_inline(sequence_child[resolved, i])
         return result "]"
     }
+    collection = mapping_key_set(resolved)
     result = "{"
-    for (i = 1; i <= mapping_count[resolved]; i++) {
-        key = mapping_key[resolved, i]
-        result = result (i > 1 ? ", " : "") codec_toml_key(key) " = " codec_toml_inline(mapping_child[resolved, i])
+    for (i = 1; i <= collection_count[collection]; i++) {
+        key = collection_key[collection, i]
+        result = result (i > 1 ? ", " : "") codec_toml_key(key) " = " codec_toml_inline(mapping_lookup(resolved, key))
     }
     return result "}"
 }
@@ -913,17 +940,18 @@ function codec_toml_array_tables(node,    resolved, i) {
     return 1
 }
 
-function codec_toml_emit_table(node, path, header,    resolved, result, i, key, child, child_path, j) {
+function codec_toml_emit_table(node, path, header,    resolved, result, i, key, child, child_path, j, collection) {
     resolved = resolve_alias(node)
+    collection = mapping_key_set(resolved)
     result = header == "" ? "" : header "\n"
-    for (i = 1; i <= mapping_count[resolved]; i++) {
-        key = mapping_key[resolved, i]
-        child = resolve_alias(mapping_child[resolved, i])
+    for (i = 1; i <= collection_count[collection]; i++) {
+        key = collection_key[collection, i]
+        child = resolve_alias(mapping_lookup(resolved, key))
         if (node_kind[child] != "mapping" && !codec_toml_array_tables(child)) result = result codec_toml_key(key) " = " codec_toml_inline(child) "\n"
     }
-    for (i = 1; i <= mapping_count[resolved]; i++) {
-        key = mapping_key[resolved, i]
-        child = resolve_alias(mapping_child[resolved, i])
+    for (i = 1; i <= collection_count[collection]; i++) {
+        key = collection_key[collection, i]
+        child = resolve_alias(mapping_lookup(resolved, key))
         child_path = path == "" ? codec_toml_key(key) : path "." codec_toml_key(key)
         if (node_kind[child] == "mapping") {
             if (result != "" && substr(result, length(result), 1) != "\n") result = result "\n"
@@ -1037,14 +1065,15 @@ function codec_ini_decode(value,    root, current, remaining, newline, line, cle
     return root
 }
 
-function codec_ini_emit(node, path,    resolved, result, i, key, child, child_path, nested) {
+function codec_ini_emit(node, path,    resolved, result, i, key, child, child_path, nested, collection) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] != "mapping") fail("INI encoding requires mappings")
+    collection = mapping_key_set(resolved)
     result = path == "" ? "" : "[" path "]\n"
     nested = ""
-    for (i = 1; i <= mapping_count[resolved]; i++) {
-        key = mapping_key[resolved, i]
-        child = resolve_alias(mapping_child[resolved, i])
+    for (i = 1; i <= collection_count[collection]; i++) {
+        key = collection_key[collection, i]
+        child = resolve_alias(mapping_lookup(resolved, key))
         if (node_kind[child] == "mapping") {
             child_path = path == "" ? key : path "." key
             nested = nested (nested == "" ? "" : "\n") codec_ini_emit(child, child_path)
@@ -1204,6 +1233,12 @@ function codec_xml_element(    name, attr, quote, start, raw, node, child, child
             codec_xml_position += ending + 6
             continue
         }
+        if (substr(codec_xml_source, codec_xml_position, 2) == "<?") {
+            ending = index(substr(codec_xml_source, codec_xml_position + 2), "?>")
+            if (!ending) fail("unterminated XML processing instruction")
+            codec_xml_position += ending + 3
+            continue
+        }
         if (substr(codec_xml_source, codec_xml_position, 1) == "<") {
             child = codec_xml_element()
             child_name = codec_xml_last_name
@@ -1250,7 +1285,7 @@ function codec_xml_escape(value, attribute,    result) {
     return result
 }
 
-function codec_xml_emit_element(name, node,    resolved, result, i, key, child, content, has_children, j) {
+function codec_xml_emit_element(name, node,    resolved, result, i, key, child, content, has_children, j, collection) {
     if (!codec_xml_name_valid(name)) fail("invalid XML element name: " name)
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "scalar") {
@@ -1258,10 +1293,11 @@ function codec_xml_emit_element(name, node,    resolved, result, i, key, child, 
         return "<" name ">" codec_xml_escape(expression_to_string(resolved), 0) "</" name ">"
     }
     if (node_kind[resolved] != "mapping") fail("XML elements must be scalar or mapping values")
+    collection = mapping_key_set(resolved)
     result = "<" name
-    for (i = 1; i <= mapping_count[resolved]; i++) {
-        key = mapping_key[resolved, i]
-        child = resolve_alias(mapping_child[resolved, i])
+    for (i = 1; i <= collection_count[collection]; i++) {
+        key = collection_key[collection, i]
+        child = resolve_alias(mapping_lookup(resolved, key))
         if (substr(key, 1, 2) == "+@") {
             if (node_kind[child] != "scalar") fail("XML attributes must be scalar")
             if (!codec_xml_name_valid(substr(key, 3))) fail("invalid XML attribute name: " substr(key, 3))
@@ -1271,10 +1307,10 @@ function codec_xml_emit_element(name, node,    resolved, result, i, key, child, 
     }
     if (!has_children && content == "") return result "/>"
     result = result ">" codec_xml_escape(content, 0)
-    for (i = 1; i <= mapping_count[resolved]; i++) {
-        key = mapping_key[resolved, i]
+    for (i = 1; i <= collection_count[collection]; i++) {
+        key = collection_key[collection, i]
         if (substr(key, 1, 1) == "+") continue
-        child = resolve_alias(mapping_child[resolved, i])
+        child = resolve_alias(mapping_lookup(resolved, key))
         if (node_kind[child] == "sequence") {
             for (j = 1; j <= sequence_count[child]; j++) result = result codec_xml_emit_element(key, sequence_child[child, j])
         } else result = result codec_xml_emit_element(key, child)
@@ -1282,11 +1318,13 @@ function codec_xml_emit_element(name, node,    resolved, result, i, key, child, 
     return result "</" name ">"
 }
 
-function codec_xml_encode(node,    resolved, key) {
+function codec_xml_encode(node,    resolved, collection, key) {
     resolved = resolve_alias(node)
-    if (node_kind[resolved] != "mapping" || mapping_count[resolved] != 1) fail("XML encoding requires a mapping with exactly one root element")
-    key = mapping_key[resolved, 1]
-    return codec_xml_emit_element(key, mapping_child[resolved, 1]) "\n"
+    if (node_kind[resolved] != "mapping") fail("XML encoding requires a mapping with exactly one root element")
+    collection = mapping_key_set(resolved)
+    if (collection_count[collection] != 1) fail("XML encoding requires a mapping with exactly one root element")
+    key = collection_key[collection, 1]
+    return codec_xml_emit_element(key, mapping_lookup(resolved, key)) "\n"
 }
 
 function codec_random_next(    high, low, test) {
@@ -1463,7 +1501,7 @@ function codec_yaml_process_line(raw, source_line,    clean, next_char) {
     process_line(raw, source_line)
 }
 
-function codec_yaml_decode(value,    saved_document_index, saved_file_offset, saved_file_index, saved_filename, saved_combined, saved_inplace, embedded_document, source_base, line, next_newline, source_line, root, node, start_node, last_document, anchor_index, key) {
+function codec_yaml_decode(value,    saved_document_index, saved_file_offset, saved_file_index, saved_filename, saved_combined, saved_inplace, saved_pending_comment, saved_pending_comment_start, saved_pending_comment_end, saved_last_content_node, saved_last_content_is_key, saved_explicit_block_node, embedded_document, source_base, line, next_newline, source_line, root, node, start_node, last_document, anchor_index, key) {
     if (max_input_bytes > 0 && length(value) > max_input_bytes) fail("embedded YAML size limit exceeded (max " max_input_bytes " bytes)")
     saved_document_index = document_index
     saved_file_offset = file_document_offset
@@ -1471,6 +1509,12 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     saved_filename = current_input_filename
     saved_combined = combined_files_mode
     saved_inplace = inplace_mode
+    saved_pending_comment = parser_pending_comment
+    saved_pending_comment_start = parser_pending_comment_start
+    saved_pending_comment_end = parser_pending_comment_end
+    saved_last_content_node = parser_last_content_node
+    saved_last_content_is_key = parser_last_content_is_key
+    saved_explicit_block_node = explicit_block_node
     start_node = node_count + 1
 
     embedded_document = 1000000 + (++codec_yaml_serial * 1000)
@@ -1481,6 +1525,12 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     current_input_filename = "<embedded>"
     combined_files_mode = 0
     inplace_mode = 0
+    parser_pending_comment = ""
+    parser_pending_comment_start = 0
+    parser_pending_comment_end = 0
+    parser_last_content_node = 0
+    parser_last_content_is_key = 0
+    explicit_block_node = 0
     clear_structure()
     block_active = 0
     multiline_scalar_active = 0
@@ -1503,6 +1553,7 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     if (multiline_scalar_active) fail("unclosed quoted scalar in embedded YAML")
     if (multiline_flow_active) fail("unclosed flow collection in embedded YAML")
     flush_block()
+    parser_flush_pending_foot()
     fail_pending_explicit_keys(source_line + 1)
     if (!(embedded_document in document_root)) create_empty_document(source_line + 1)
     finalize_nodes()
@@ -1545,6 +1596,12 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     current_input_filename = saved_filename
     combined_files_mode = saved_combined
     inplace_mode = saved_inplace
+    parser_pending_comment = saved_pending_comment
+    parser_pending_comment_start = saved_pending_comment_start
+    parser_pending_comment_end = saved_pending_comment_end
+    parser_last_content_node = saved_last_content_node
+    parser_last_content_is_key = saved_last_content_is_key
+    explicit_block_node = saved_explicit_block_node
     return root
 }
 

@@ -87,7 +87,7 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
                 if (node_type[argument] != "int") {
                     fail("slice start requires an integer")
                 }
-                start_index = node_value[argument] + 0
+                start_index = expression_numeric(argument)
             }
             if (expression_slice_has_end[expression]) {
                 argument_stream = expression_evaluate(expression_child[expression, 2], single)
@@ -98,7 +98,7 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
                 if (node_type[argument] != "int") {
                     fail("slice end requires an integer")
                 }
-                end_index = node_value[argument] + 0
+                end_index = expression_numeric(argument)
             }
             if (start_index < 0) {
                 start_index = size + start_index
@@ -200,7 +200,7 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
                     fail("dynamic indexes require a scalar key or index")
                 }
                 if (node_kind[resolved] == "sequence" && node_type[argument] == "int") {
-                    collection = node_value[argument] + 0
+                    collection = expression_numeric(argument)
                     if (collection < 0) {
                         collection = sequence_count[resolved] + collection
                     }

@@ -1082,6 +1082,10 @@ function flow_balance(value,    i, char, quote, escaped, braces, brackets, previ
             continue
         }
         if (quote != "") {
+            if (quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
+                i++
+                continue
+            }
             if (char == quote) {
                 quote = ""
             }

@@ -76,6 +76,11 @@ BEGIN {
     current_input_filename = input_filename
     file_document_offset = 0
     if (combined_files_mode) {
+        logical_name_env = ENVIRON["YSH_LOGICAL_FILENAMES"]
+        logical_name_count = 0
+        if (logical_input_list == "" && logical_name_env != "") {
+            logical_name_count = split(logical_name_env, logical_names, "\n")
+        }
         for (argument_index = 1; argument_index < ARGC; argument_index++) {
             if (ARGV[argument_index] == "") {
                 continue
@@ -87,6 +92,11 @@ BEGIN {
                     fail("logical input list is missing an entry")
                 }
                 input_file_name[declared_file_index] = logical_input_name
+            } else if (logical_name_count > 0) {
+                if (declared_input_file_count + 1 > logical_name_count) {
+                    fail("logical input list is missing an entry")
+                }
+                input_file_name[declared_file_index] = logical_names[declared_input_file_count + 1]
             } else {
                 input_file_name[declared_file_index] = ARGV[argument_index]
             }

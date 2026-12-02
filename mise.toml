@@ -358,6 +358,8 @@ run = '''
 set -euo pipefail
 tag=${usage_tag:-$(gh release view --json tagName --jq .tagName)}
 [ "$(gh release view "$tag" --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')" = true ] || { echo "deploy: $tag is not a published release" >&2; exit 1; }
-mise run build -- "$tag" >&2
+release_sha=$(gh release download "$tag" --pattern ysh.sha256 --output - | awk '{print $1}')
+[[ "$release_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "deploy: invalid or missing ysh.sha256 for $tag" >&2; exit 1; }
+YSH_RELEASE_SHA256="$release_sha" mise run build -- "$tag" >&2
 wrangler deploy --tag "$tag-$(git rev-parse --short HEAD)"
 '''
