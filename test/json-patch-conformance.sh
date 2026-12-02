@@ -14,7 +14,7 @@ fi
 cases=$(mktemp "${TMPDIR:-/tmp}/ysh-json-patch-cases.XXXXXX")
 expected_file=$(mktemp "${TMPDIR:-/tmp}/ysh-json-patch-expected.XXXXXX")
 actual_file=$(mktemp "${TMPDIR:-/tmp}/ysh-json-patch-actual.XXXXXX")
-trap 'rm -f "$cases" "$expected_file" "$actual_file"' 0 1 2 3 15
+trap 'rm -f "$cases" "$expected_file" "$actual_file" "$actual_file.sorted"' 0 1 2 3 15
 
 jq -c '.[] | select(has("doc") and has("patch")) | select(.disabled != true)' "$fixture" > "$cases"
 

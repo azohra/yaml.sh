@@ -1,4 +1,6 @@
 AWK_MODULES := $(sort $(wildcard src/awk/*.awk))
+CORE_SHELL_SCRIPTS := ysh _static/_www/install $(sort $(wildcard build/*.sh))
+TEST_SHELL_SCRIPTS := $(sort $(wildcard test/*.sh) $(wildcard bench/*.sh)) test/toml-test-decoder test/toml-test-encoder test/fault-bin/mv test/fault-bin/awk
 INSTALL_DIR=/usr/local/bin
 RELEASE_VERSION ?= dev
 
@@ -19,8 +21,9 @@ ysh .release/ysh: src/ysh.sh $(AWK_MODULES) src/diff.awk Makefile build/shbuilde
 
 lint: ysh
 	@echo "👖 Linting"
-	@sh -n ysh
-	@shellcheck -e SC2016 ysh build/docs.sh build/site.sh test/docs.sh test/guidance.sh test/test.sh test/workflows.sh test/public-contract.sh test/operator-manifest.sh test/conformance.sh test/toml-conformance.sh test/schema-conformance.sh test/json-patch-conformance.sh test/toml-test-decoder test/toml-test-encoder test/differential.sh test/generate-yq-corpus.sh test/fuzz.sh test/presentation-matrix.sh test/parser-boundaries.sh test/adversarial.sh test/linux-portability-container.sh test/busybox-evidence-container.sh test/fault-bin/mv test/fault-bin/awk bench/benchmark.sh bench/scale.sh _static/_www/install
+	@for script in $(CORE_SHELL_SCRIPTS); do sh -n "$$script" || exit 1; done
+	@shellcheck $(CORE_SHELL_SCRIPTS)
+	@shellcheck -e SC2016 $(TEST_SHELL_SCRIPTS)
 
 test: ysh
 	@echo "🔬 Testing"
@@ -92,11 +95,11 @@ install: ysh
 	@echo "📦 Installing ysh"
 	@mkdir -p $(INSTALL_DIR)
 	@cp ysh $(INSTALL_DIR)/ysh
-	@chmod u+x $(INSTALL_DIR)/ysh
+	@chmod 755 $(INSTALL_DIR)/ysh
 
 uninstall:
 	@echo "🗑️  Uninstalling ysh"
 	@rm -f $(INSTALL_DIR)/ysh
 
 clean:
-	@rm -f ysh
+	@rm -rf ysh .release

@@ -15,9 +15,19 @@ function expression_all_roots_stream(    input, document) {
     return input
 }
 
-function transform_all_documents(query, file_filter,    document, root, expression, input, results) {
+function transform_all_documents(query, file_filter,    document, doc_start, doc_end, root, expression, input, results) {
     expression = expression_compiled(query)
-    for (document = 0; document <= document_index; document++) {
+    if (file_filter != "") {
+        if (!(file_filter in file_first_document)) {
+            return
+        }
+        doc_start = file_first_document[file_filter]
+        doc_end = file_last_document[file_filter]
+    } else {
+        doc_start = 0
+        doc_end = document_index
+    }
+    for (document = doc_start; document <= doc_end; document++) {
         if (!(document in document_root) || (file_filter != "" && document_file_index[document] != file_filter)) {
             continue
         }
@@ -40,9 +50,19 @@ function transform_eval_all_documents(query,    expression, input, results, i, f
     }
 }
 
-function emit_all_yaml_documents(file_filter,    document, emitted) {
+function emit_all_yaml_documents(file_filter,    document, doc_start, doc_end, emitted) {
     emitted = 0
-    for (document = 0; document <= document_index; document++) {
+    if (file_filter != "") {
+        if (!(file_filter in file_first_document)) {
+            return
+        }
+        doc_start = file_first_document[file_filter]
+        doc_end = file_last_document[file_filter]
+    } else {
+        doc_start = 0
+        doc_end = document_index
+    }
+    for (document = doc_start; document <= doc_end; document++) {
         if (!(document in document_root) || (file_filter != "" && document_file_index[document] != file_filter)) {
             continue
         }
@@ -91,15 +111,20 @@ function output_transaction_files(query,    file, last_file, start_nodes, marker
         if (preserve_only_mode && expression_file_changed[file] && !presentation_possible) {
             fail("preserve-only edit would regenerate YAML presentation: " input_file_name[file])
         }
-        source_edit_compile(input_file_start_line[file], input_file_end_line[file], file)
-        if (preserve_only_mode && expression_file_changed[file] && !presentation_possible) {
-            fail("preserve-only edit would produce overlapping source edits: " input_file_name[file])
-        }
-        print marker file " " (expression_file_changed[file] ? 1 : 0)
-        if (presentation_possible && input_file_has_lines[file]) {
-            emit_preserved_input(input_file_start_line[file], input_file_end_line[file])
-        } else if (!presentation_possible) {
-            emit_all_yaml_documents(file)
+        if (expression_file_changed[file]) {
+            source_edit_compile(input_file_start_line[file], input_file_end_line[file], file)
+            if (preserve_only_mode && !presentation_possible) {
+                fail("preserve-only edit would produce overlapping source edits: " input_file_name[file])
+            }
+            print marker file " 1"
+            if (presentation_possible && input_file_has_lines[file]) {
+                emit_preserved_input(input_file_start_line[file], input_file_end_line[file])
+            } else if (!presentation_possible) {
+                emit_all_yaml_documents(file)
+            }
+        } else {
+            source_edit_file_count[file] = 0
+            print marker file " 0"
         }
         if (explain_mode) {
             explain_file_mode = 1
@@ -132,7 +157,7 @@ function output_ast(document,    node, i) {
 
         if (node_kind[node] == "mapping") {
             for (i = 1; i <= mapping_count[node]; i++) {
-                printf "edge\t%d\tkey=%s\tchild=%d\tmerge=%d\n", node, json_quote(mapping_key[node, i]), mapping_child[node, i], mapping_merge[node, i]
+                printf "edge\t%d\tkey=%s\tchild=%d\tmerge=%d\n", node, json_quote(mapping_key[node, i]), mapping_child[node, i], ((node SUBSEP i) in mapping_merge) ? 1 : 0
             }
         } else if (node_kind[node] == "sequence") {
             for (i = 1; i <= sequence_count[node]; i++) {
@@ -140,14 +165,6 @@ function output_ast(document,    node, i) {
             }
         }
     }
-}
-
-function event_indent(depth,    prefix, i) {
-    prefix = ""
-    for (i = 0; i < depth; i++) {
-        prefix = prefix "  "
-    }
-    return prefix
 }
 
 function configuration_file_node(path,    value, lower) {
@@ -191,7 +208,7 @@ function configuration_apply_contracts(results,    output, i, node, errors, firs
 }
 
 function output_node_events(node, depth,    i, prefix) {
-    prefix = event_indent(depth)
+    prefix = yaml_spaces(depth * 2)
     if (node_kind[node] == "alias") {
         print prefix "ALIAS name=" json_quote(node_value[node]) " line=" node_line[node]
         return
@@ -203,7 +220,7 @@ function output_node_events(node, depth,    i, prefix) {
     if (node_kind[node] == "mapping") {
         print prefix "MAPPING_START line=" node_line[node]
         for (i = 1; i <= mapping_count[node]; i++) {
-            print prefix "  KEY value=" json_quote(mapping_key[node, i]) " merge=" mapping_merge[node, i]
+            print prefix "  KEY value=" json_quote(mapping_key[node, i]) " merge=" (((node SUBSEP i) in mapping_merge) ? 1 : 0)
             output_node_events(mapping_child[node, i], depth + 1)
         }
         print prefix "MAPPING_END"
@@ -280,11 +297,23 @@ function output_expression_results(results, output_mode,    i) {
     }
 }
 
-function output_explain(    documents, document, generated, presentation, shown, i, source, results, mutations, replacements, insertions, deletions, emitted_changes, parsed, source_edits) {
+function output_explain(    documents, document, doc_start, doc_end, generated, presentation, shown, i, source, results, mutations, replacements, insertions, deletions, emitted_changes, parsed, source_edits) {
     documents = 0
-    for (document = 0; document <= document_index; document++) {
-        if ((document in document_root) && (!explain_file_mode || document_file_index[document] == explain_file_index)) {
-            documents++
+    if (explain_file_mode) {
+        if (explain_file_index in file_first_document) {
+            doc_start = file_first_document[explain_file_index]
+            doc_end = file_last_document[explain_file_index]
+            for (document = doc_start; document <= doc_end; document++) {
+                if ((document in document_root) && document_file_index[document] == explain_file_index) {
+                    documents++
+                }
+            }
+        }
+    } else {
+        for (document = 0; document <= document_index; document++) {
+            if (document in document_root) {
+                documents++
+            }
         }
     }
     parsed = parsed_node_count
@@ -296,17 +325,12 @@ function output_explain(    documents, document, generated, presentation, shown,
     deletions = explain_deletion_count + 0
     source_edits = inplace_mode ? source_edit_file_count[explain_file_mode ? explain_file_index : 0] + 0 : 0
     if (explain_file_mode && eval_all_mode) {
-        parsed = 0
+        parsed = (explain_file_index in file_parsed_node_count) ? file_parsed_node_count[explain_file_index] : 0
         results = explain_file_result_count[explain_file_index] + 0
         mutations = 0
         replacements = 0
         insertions = 0
         deletions = 0
-        for (i = 1; i <= parsed_node_count; i++) {
-            if (node_file_index[i] == explain_file_index) {
-                parsed++
-            }
-        }
         for (i = 1; i <= explain_mutation_count; i++) {
             if (explain_mutation_file[i] != explain_file_index) {
                 continue
@@ -397,7 +421,7 @@ function output_eval_all(query, output_mode,    expression, input, results) {
     output_expression_results(results, output_mode)
 }
 
-function output_batch_files(query, output_mode,    file, last_file, document, found, file_truthy, file_has_document) {
+function output_batch_files(query, output_mode,    file, last_file, document, doc_start, doc_end, found, file_truthy, file_has_document) {
     if (output_mode != "ast" && output_mode != "events") {
         expression_compiled(query)
     }
@@ -408,20 +432,24 @@ function output_batch_files(query, output_mode,    file, last_file, document, fo
         file_truthy = 0
         current_input_file_index = file
         current_input_filename = input_file_name[file]
-        for (document = 0; document <= document_index; document++) {
-            if (!(document in document_root) || document_file_index[document] != file) {
-                continue
-            }
-            file_has_document = 1
-            current_input_filename = document_filename[document]
-            if (!all_documents_mode && (node_document[document_root[document]] + 0) != selected_document + 0) {
-                continue
-            }
-            found = 1
-            output_result(document, query, output_mode)
-            file_truthy = final_result_count && final_result_truthy
-            if (!all_documents_mode) {
-                break
+        if (file in file_first_document) {
+            doc_start = file_first_document[file]
+            doc_end = file_last_document[file]
+            for (document = doc_start; document <= doc_end; document++) {
+                if (!(document in document_root) || document_file_index[document] != file) {
+                    continue
+                }
+                file_has_document = 1
+                current_input_filename = document_filename[document]
+                if (!all_documents_mode && (node_document[document_root[document]] + 0) != selected_document + 0) {
+                    continue
+                }
+                found = 1
+                output_result(document, query, output_mode)
+                file_truthy = final_result_count && final_result_truthy
+                if (!all_documents_mode) {
+                    break
+                }
             }
         }
         if (!found) {

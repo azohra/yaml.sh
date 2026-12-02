@@ -2,10 +2,31 @@ function codec_initialize(    i, char) {
     codec_hex = "0123456789ABCDEF"
     codec_base64_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     codec_toml_nul_marker = SUBSEP "YSH_TOML_NUL" SUBSEP
+    CHR_BS = sprintf("%c", 8)
+    CHR_FF = sprintf("%c", 12)
+    CHR_NUL = sprintf("%c", 0)
+    has_nul_char = (length(CHR_NUL) == 1)
+    YAML_SPACES_64 = "                                                                "
+    JSON_CTRL_RE = "["
+    TOML_CTRL_RE = "["
+    XML_CTRL_RE = "["
     for (i = 1; i <= 255; i++) {
         char = sprintf("%c", i)
         codec_byte_value[char] = i
+        if (i <= 31) {
+            JSON_CTRL_RE = JSON_CTRL_RE char
+            if (i != 9 && i != 10 && i != 13) {
+                TOML_CTRL_RE = TOML_CTRL_RE char
+                XML_CTRL_RE = XML_CTRL_RE char
+            }
+        } else if (i == 127) {
+            JSON_CTRL_RE = JSON_CTRL_RE char
+            TOML_CTRL_RE = TOML_CTRL_RE char
+        }
     }
+    JSON_CTRL_RE = JSON_CTRL_RE "]"
+    TOML_CTRL_RE = TOML_CTRL_RE "]"
+    XML_CTRL_RE = XML_CTRL_RE "]"
     for (i = 1; i <= length(codec_base64_alphabet); i++) {
         codec_base64_value[substr(codec_base64_alphabet, i, 1)] = i - 1
     }
@@ -165,6 +186,15 @@ function codec_props_walk(node, path,    resolved, result, i, child, next_path, 
         }
         return result
     }
+    if (!(resolved in mapping_has_merge)) {
+        for (i = 1; i <= mapping_count[resolved]; i++) {
+            key = mapping_key[resolved, i]
+            if (index(key, "\n") || index(key, "\r") || index(key, "=")) fail("property keys cannot contain newlines or equals signs")
+            next_path = path == "" ? key : path "." key
+            result = result codec_props_walk(mapping_child[resolved, i], next_path)
+        }
+        return result
+    }
     collection = mapping_key_set(resolved)
     for (i = 1; i <= collection_count[collection]; i++) {
         key = collection_key[collection, i]
@@ -219,18 +249,11 @@ function codec_props_assign(root, path, value,    count, parts, current, i, inde
     }
 }
 
-function codec_props_decode(value,    root, remaining, newline, line, separator, key, item) {
+function codec_props_decode(value,    root, line_count, lines, i, line, separator, key, item) {
     root = new_node("mapping", 0, "", "", "")
-    remaining = value
-    while (remaining != "") {
-        newline = index(remaining, "\n")
-        if (newline) {
-            line = substr(remaining, 1, newline - 1)
-            remaining = substr(remaining, newline + 1)
-        } else {
-            line = remaining
-            remaining = ""
-        }
+    line_count = split(value, lines, "\n")
+    for (i = 1; i <= line_count; i++) {
+        line = lines[i]
         sub(/\r$/, "", line)
         if (line ~ /^[[:space:]]*$/ || line ~ /^[[:space:]]*[#!]/) continue
         separator = index(line, "=")
@@ -246,16 +269,15 @@ function codec_props_decode(value,    root, remaining, newline, line, separator,
     return root
 }
 
-function codec_delimited_cell(node, separator,    resolved, value, quote, escaped) {
+function codec_delimited_cell(node, separator,    resolved, value, escaped) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] != "scalar") fail("CSV and TSV encoding requires scalar cells")
     value = node_type[resolved] == "null" ? "null" : node_value[resolved]
-    quote = sprintf("%c", 34)
-    if (index(value, separator) || index(value, quote) || index(value, "\n") || index(value, "\r") ||
+    if (index(value, separator) || index(value, "\"") || index(value, "\n") || index(value, "\r") ||
         value ~ /^[[:space:]]/ || value ~ /[[:space:]]$/) {
         escaped = value
-        gsub(quote, quote quote, escaped)
-        return quote escaped quote
+        gsub(/"/, "\"\"", escaped)
+        return "\"" escaped "\""
     }
     return value
 }
@@ -271,7 +293,7 @@ function codec_delimited_row(node, separator,    resolved, result, i) {
     return result
 }
 
-function codec_delimited_encode(node, separator,    resolved, first, result, i, j, row, child, collection, key) {
+function codec_delimited_encode(node, separator,    resolved, first, result, i, j, row, child, collection, key, header_count, headers) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] != "sequence") fail("CSV and TSV encoding requires an array")
     if (!sequence_count[resolved]) return ""
@@ -279,9 +301,16 @@ function codec_delimited_encode(node, separator,    resolved, first, result, i, 
     if (node_kind[first] == "scalar") return codec_delimited_row(resolved, separator)
     result = ""
     if (node_kind[first] == "mapping") {
-        collection = mapping_key_set(first)
-        for (j = 1; j <= collection_count[collection]; j++) {
-            key = collection_key[collection, j]
+        if (!(first in mapping_has_merge)) {
+            header_count = mapping_count[first]
+            for (j = 1; j <= header_count; j++) headers[j] = mapping_key[first, j]
+        } else {
+            collection = mapping_key_set(first)
+            header_count = collection_count[collection]
+            for (j = 1; j <= header_count; j++) headers[j] = collection_key[collection, j]
+        }
+        for (j = 1; j <= header_count; j++) {
+            key = headers[j]
             if (j > 1) result = result separator
             result = result codec_delimited_cell(expression_scalar(key, "string"), separator)
         }
@@ -289,8 +318,8 @@ function codec_delimited_encode(node, separator,    resolved, first, result, i, 
             row = resolve_alias(sequence_child[resolved, i])
             if (node_kind[row] != "mapping") fail("CSV and TSV object rows must be homogeneous")
             result = result "\n"
-            for (j = 1; j <= collection_count[collection]; j++) {
-                key = collection_key[collection, j]
+            for (j = 1; j <= header_count; j++) {
+                key = headers[j]
                 if (j > 1) result = result separator
                 child = mapping_lookup(row, key)
                 result = result codec_delimited_cell(child ? child : expression_scalar("", "string"), separator)
@@ -379,7 +408,15 @@ function codec_toml_quote_run(source, position, quote,    count) {
     return count
 }
 
-function codec_strip_comment(value, marker,    result, i, char, quote, escaped, triple, next_three, quote_count) {
+function codec_strip_comment(value, marker,    result, i, char, quote, escaped, triple, next_three, quote_count, has_marker) {
+    has_marker = 0
+    for (i = 1; i <= length(marker); i++) {
+        if (index(value, substr(marker, i, 1))) {
+            has_marker = 1
+            break
+        }
+    }
+    if (!has_marker) return trim_right_horizontal(value)
     result = ""
     quote = ""
     for (i = 1; i <= length(value); i++) {
@@ -418,68 +455,80 @@ function codec_strip_comment(value, marker,    result, i, char, quote, escaped, 
     return trim_right_horizontal(result)
 }
 
-function codec_toml_complete(value,    i, char, next_three, quote, triple, escaped, brackets, braces, quote_count) {
-    for (i = 1; i <= length(value); i++) {
-        char = substr(value, i, 1)
-        next_three = substr(value, i, 3)
-        if (quote != "") {
-            if (triple) {
-                if (next_three == quote quote quote) {
-                    quote_count = codec_toml_quote_run(value, i, quote)
-                    quote = ""
-                    triple = 0
-                    i += quote_count - 1
-                } else if (quote == "\"" && char == "\\") {
-                    i++
-                }
-            } else if (quote == "\"" && char == "\\" && !escaped) {
-                escaped = 1
-            } else {
-                if (char == quote && !escaped) quote = ""
-                escaped = 0
-            }
-            continue
-        }
-        if (next_three == "\"\"\"" || next_three == "'''" ) {
-            quote = char
-            triple = 1
-            i += 2
-        } else if (char == "\"" || char == "'") quote = char
-        else if (char == "#") {
-            while (i <= length(value) && substr(value, i, 1) != "\n") i++
-        }
-        else if (char == "[") brackets++
-        else if (char == "]") brackets--
-        else if (char == "{") braces++
-        else if (char == "}") braces--
-        if (brackets < 0 || braces < 0) return 0
-    }
-    return quote == "" && brackets == 0 && braces == 0
-}
-
-function codec_toml_next_statement(    newline, line, statement, separator, complete) {
+function codec_toml_next_statement(    line, statement, separator, complete, i, len, char, next_three, quote, triple, escaped, brackets, braces, quote_count, invalid_balance) {
     statement = ""
     separator = ""
-    while (codec_toml_remaining != "") {
-        newline = index(codec_toml_remaining, "\n")
-        if (newline) {
-            line = substr(codec_toml_remaining, 1, newline - 1)
-            codec_toml_remaining = substr(codec_toml_remaining, newline + 1)
-        } else {
-            line = codec_toml_remaining
-            codec_toml_remaining = ""
-        }
+    quote = ""
+    triple = 0
+    escaped = 0
+    brackets = 0
+    braces = 0
+    invalid_balance = 0
+    while (codec_toml_line_index <= codec_toml_line_count) {
+        line = codec_toml_lines[codec_toml_line_index]
+        delete codec_toml_lines[codec_toml_line_index]
+        codec_toml_line_index++
         sub(/\r$/, "", line)
         if (statement == "" && trim(line) == "") continue
         statement = statement separator line
         separator = "\n"
-        if (codec_toml_complete(statement)) {
+        len = length(line)
+        for (i = 1; i <= len; i++) {
+            char = substr(line, i, 1)
+            next_three = substr(line, i, 3)
+            if (quote != "") {
+                if (triple) {
+                    if (next_three == quote quote quote) {
+                        quote_count = codec_toml_quote_run(line, i, quote)
+                        quote = ""
+                        triple = 0
+                        i += quote_count - 1
+                    } else if (quote == "\"" && char == "\\") {
+                        i++
+                    }
+                } else if (quote == "\"" && char == "\\" && !escaped) {
+                    escaped = 1
+                } else {
+                    if (char == quote && !escaped) quote = ""
+                    escaped = 0
+                }
+                continue
+            }
+            if (next_three == "\"\"\"" || next_three == "'''") {
+                quote = char
+                triple = 1
+                i += 2
+            } else if (char == "\"" || char == "'") {
+                quote = char
+            } else if (char == "#") {
+                break
+            } else if (char == "[") {
+                brackets++
+            } else if (char == "]") {
+                brackets--
+            } else if (char == "{") {
+                braces++
+            } else if (char == "}") {
+                braces--
+            }
+            if (brackets < 0 || braces < 0) {
+                invalid_balance = 1
+                break
+            }
+        }
+        if (!invalid_balance && quote == "" && brackets == 0 && braces == 0) {
             # Only strip comments once the whole statement is understood.  A # in a
             # multiline string is data, and line-at-a-time stripping loses that fact.
             complete = trim(codec_strip_comment(statement, "#"))
             if (complete != "") return complete
             statement = ""
             separator = ""
+            quote = ""
+            triple = 0
+            escaped = 0
+            brackets = 0
+            braces = 0
+            invalid_balance = 0
         }
     }
     if (statement != "") fail("unterminated TOML statement")
@@ -536,12 +585,7 @@ function codec_toml_skip_space() {
     while (codec_toml_position <= length(codec_toml_source) && substr(codec_toml_source, codec_toml_position, 1) ~ /[ \t\r\n]/) codec_toml_position++
 }
 
-function codec_hex_value(char) {
-    char = toupper(char)
-    return char ~ /[0-9]/ ? char + 0 : index("ABCDEF", char) + 9
-}
-
-function codec_toml_string(quote, triple,    result, char, escaped, digits, codepoint, count, quote_count, extra) {
+function codec_toml_string(quote, triple,    result, char, digits, codepoint, count, quote_count, extra) {
     result = ""
     codec_toml_position += triple ? 3 : 1
     if (triple && substr(codec_toml_source, codec_toml_position, 2) == "\r\n") codec_toml_position += 2
@@ -579,16 +623,15 @@ function codec_toml_string(quote, triple,    result, char, escaped, digits, code
         } else if (char == "n") result = result "\n"
         else if (char == "r") result = result "\r"
         else if (char == "t") result = result "\t"
-        else if (char == "b") result = result sprintf("%c", 8)
-        else if (char == "f") result = result sprintf("%c", 12)
+        else if (char == "b") result = result CHR_BS
+        else if (char == "f") result = result CHR_FF
         else if (char == "\"") result = result "\""
         else if (char == "\\") result = result "\\"
         else if (char == "u" || char == "U") {
             count = char == "u" ? 4 : 8
             digits = substr(codec_toml_source, codec_toml_position, count)
             if (length(digits) != count || digits !~ /^[0-9A-Fa-f]+$/) fail("invalid TOML Unicode escape")
-            codepoint = 0
-            for (escaped = 1; escaped <= count; escaped++) codepoint = codepoint * 16 + codec_hex_value(substr(digits, escaped, 1))
+            codepoint = base_integer(digits, 16) + 0
             if (codepoint > 1114111 || (codepoint >= 55296 && codepoint <= 57343)) fail("invalid TOML Unicode code point")
             result = result (codepoint == 0 ? codec_toml_nul_marker : unicode_utf8(codepoint))
             codec_toml_position += count
@@ -627,17 +670,6 @@ function codec_toml_key_parts(value, parts,    position, count, char, start, key
         if (position > length(value)) fail("invalid TOML dotted key")
     }
     return count
-}
-
-function codec_toml_base_number(value, base,    result, i, char, digit) {
-    result = 0
-    for (i = 1; i <= length(value); i++) {
-        char = substr(value, i, 1)
-        digit = char ~ /[0-9]/ ? char + 0 : index("abcdef", tolower(char)) + 9
-        if (digit < 0 || digit >= base) fail("invalid TOML integer")
-        result = result * base + digit
-    }
-    return result
 }
 
 function codec_toml_date_valid(value,    year, month, day, days, leap) {
@@ -679,7 +711,7 @@ function codec_toml_time_valid(value,    offset, core, hour, minute, second, sig
     return hour <= 23 && minute <= 59 && second <= 60
 }
 
-function codec_toml_datetime(value,    date, time, node, tagged) {
+function codec_toml_datetime(value,    date, time, node, tagged, codec_toml_datetime_tag) {
     codec_toml_datetime_tag = ""
     if (length(value) == 10 && codec_toml_date_valid(value)) codec_toml_datetime_tag = "date-local"
     else if (substr(value, 3, 1) == ":" && codec_toml_time_valid(value)) codec_toml_datetime_tag = "time-local"
@@ -709,7 +741,6 @@ function codec_toml_assign_path(root, parts, count, value, array_table,    curre
             child = new_node("mapping", 0, "", "", "")
             add_mapping(current, key, child, 0, 0)
             if (value) toml_dotted_table[child] = 1
-            else toml_implicit_table[child] = 1
         } else {
             child = resolve_alias(child)
             if (toml_inline_table[child]) fail("TOML inline tables cannot be extended")
@@ -747,12 +778,11 @@ function codec_toml_assign_path(root, parts, count, value, array_table,    curre
         child = resolve_alias(child)
         if (toml_explicit_table[child] || toml_dotted_table[child] || toml_inline_table[child]) fail("TOML table is defined more than once")
         toml_explicit_table[child] = 1
-        delete toml_implicit_table[child]
     }
     return resolve_alias(child)
 }
 
-function codec_toml_value(    char, triple, node, key_text, key_count, key_parts, child, token, start, base, sign, normalized, date_node) {
+function codec_toml_value(    char, triple, node, key_text, key_count, key_parts, child, token, start, sign, normalized, date_node) {
     codec_toml_skip_space()
     char = substr(codec_toml_source, codec_toml_position, 1)
     triple = substr(codec_toml_source, codec_toml_position, 3) == char char char
@@ -826,9 +856,9 @@ function codec_toml_value(    char, triple, node, key_text, key_count, key_parts
     if (sign != 1 || substr(token, 1, 1) == "+") {
         if (normalized ~ /^0[xob]/) fail("TOML base-prefixed integers cannot have a sign")
     }
-    if (normalized ~ /^0x[0-9A-Fa-f]+$/) return expression_scalar((sign * codec_toml_base_number(substr(normalized, 3), 16)) "", "int")
-    if (normalized ~ /^0o[0-7]+$/) return expression_scalar((sign * codec_toml_base_number(substr(normalized, 3), 8)) "", "int")
-    if (normalized ~ /^0b[01]+$/) return expression_scalar((sign * codec_toml_base_number(substr(normalized, 3), 2)) "", "int")
+    if (normalized ~ /^0x[0-9A-Fa-f]+$/) return expression_scalar(base_integer(substr(normalized, 3), 16), "int")
+    if (normalized ~ /^0o[0-7]+$/) return expression_scalar(base_integer(substr(normalized, 3), 8), "int")
+    if (normalized ~ /^0b[01]+$/) return expression_scalar(base_integer(substr(normalized, 3), 2), "int")
     normalized = (sign < 0 ? "-" : "") normalized
     if (normalized ~ /^-?(0|[1-9][0-9]*)$/) return expression_scalar((normalized + 0 == 0 ? "0" : normalized), "int")
     if (normalized ~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/) return expression_scalar(normalized, normalized ~ /[.eE]/ ? "float" : "int")
@@ -842,17 +872,20 @@ function codec_toml_value(    char, triple, node, key_text, key_count, key_parts
     fail("invalid TOML value: " token)
 }
 
-function codec_toml_decode(value,    root, current, statement, body, count, parts, equals, key_text, child, i, byte) {
+function codec_toml_decode(value,    root, current, statement, body, count, parts, equals, key_text, child, cr_check) {
     if (max_input_bytes > 0 && length(value) > max_input_bytes) fail("embedded TOML size limit exceeded (max " max_input_bytes " bytes)")
-    for (i = 1; i <= length(value); i++) {
-        byte = codec_byte(substr(value, i, 1))
-        if ((byte < 32 && byte != 9 && byte != 10 && !(byte == 13 && codec_byte(substr(value, i + 1, 1)) == 10)) || byte == 127) {
-            fail("TOML contains a forbidden control character")
-        }
+    if (value ~ TOML_CTRL_RE || (has_nul_char && index(value, CHR_NUL))) {
+        fail("TOML contains a forbidden control character")
+    }
+    if (index(value, "\r")) {
+        cr_check = value
+        gsub(/\r\n/, "", cr_check)
+        if (index(cr_check, "\r")) fail("TOML contains a forbidden control character")
     }
     root = new_node("mapping", 0, "", "", "")
     current = root
-    codec_toml_remaining = value
+    codec_toml_line_count = split(value, codec_toml_lines, "\n")
+    codec_toml_line_index = 1
     while ((statement = codec_toml_next_statement()) != "") {
         if (substr(statement, 1, 2) == "[[" && substr(statement, length(statement) - 1) == "]]" ) {
             if (index(statement, "\n")) fail("TOML table headers must stay on one line")
@@ -924,8 +957,14 @@ function codec_toml_inline(node,    resolved, result, i, key, collection) {
         for (i = 1; i <= sequence_count[resolved]; i++) result = result (i > 1 ? ", " : "") codec_toml_inline(sequence_child[resolved, i])
         return result "]"
     }
-    collection = mapping_key_set(resolved)
     result = "{"
+    if (!(resolved in mapping_has_merge)) {
+        for (i = 1; i <= mapping_count[resolved]; i++) {
+            result = result (i > 1 ? ", " : "") codec_toml_key(mapping_key[resolved, i]) " = " codec_toml_inline(mapping_child[resolved, i])
+        }
+        return result "}"
+    }
+    collection = mapping_key_set(resolved)
     for (i = 1; i <= collection_count[collection]; i++) {
         key = collection_key[collection, i]
         result = result (i > 1 ? ", " : "") codec_toml_key(key) " = " codec_toml_inline(mapping_lookup(resolved, key))
@@ -940,18 +979,24 @@ function codec_toml_array_tables(node,    resolved, i) {
     return 1
 }
 
-function codec_toml_emit_table(node, path, header,    resolved, result, i, key, child, child_path, j, collection) {
+function codec_toml_emit_table(node, path, header,    resolved, result, i, key, child, child_path, j, collection, merge_free, count) {
     resolved = resolve_alias(node)
-    collection = mapping_key_set(resolved)
+    merge_free = !(resolved in mapping_has_merge)
+    if (merge_free) {
+        count = mapping_count[resolved]
+    } else {
+        collection = mapping_key_set(resolved)
+        count = collection_count[collection]
+    }
     result = header == "" ? "" : header "\n"
-    for (i = 1; i <= collection_count[collection]; i++) {
-        key = collection_key[collection, i]
-        child = resolve_alias(mapping_lookup(resolved, key))
+    for (i = 1; i <= count; i++) {
+        key = merge_free ? mapping_key[resolved, i] : collection_key[collection, i]
+        child = resolve_alias(merge_free ? mapping_child[resolved, i] : mapping_lookup(resolved, key))
         if (node_kind[child] != "mapping" && !codec_toml_array_tables(child)) result = result codec_toml_key(key) " = " codec_toml_inline(child) "\n"
     }
-    for (i = 1; i <= collection_count[collection]; i++) {
-        key = collection_key[collection, i]
-        child = resolve_alias(mapping_lookup(resolved, key))
+    for (i = 1; i <= count; i++) {
+        key = merge_free ? mapping_key[resolved, i] : collection_key[collection, i]
+        child = resolve_alias(merge_free ? mapping_child[resolved, i] : mapping_lookup(resolved, key))
         child_path = path == "" ? codec_toml_key(key) : path "." codec_toml_key(key)
         if (node_kind[child] == "mapping") {
             if (result != "" && substr(result, length(result), 1) != "\n") result = result "\n"
@@ -1022,20 +1067,13 @@ function codec_toml_test_decode(node,    resolved, result, type_node, value_node
     return result
 }
 
-function codec_ini_decode(value,    root, current, remaining, newline, line, clean, section, count, parts, separator, key, raw, child) {
+function codec_ini_decode(value,    root, current, line_count, lines, i, line, clean, section, count, parts, separator, key, raw, child) {
     if (max_input_bytes > 0 && length(value) > max_input_bytes) fail("embedded INI size limit exceeded (max " max_input_bytes " bytes)")
     root = new_node("mapping", 0, "", "", "")
     current = root
-    remaining = value
-    while (remaining != "") {
-        newline = index(remaining, "\n")
-        if (newline) {
-            line = substr(remaining, 1, newline - 1)
-            remaining = substr(remaining, newline + 1)
-        } else {
-            line = remaining
-            remaining = ""
-        }
+    line_count = split(value, lines, "\n")
+    for (i = 1; i <= line_count; i++) {
+        line = lines[i]
         sub(/\r$/, "", line)
         clean = trim(codec_strip_comment(line, "#;"))
         if (clean == "") continue
@@ -1065,15 +1103,21 @@ function codec_ini_decode(value,    root, current, remaining, newline, line, cle
     return root
 }
 
-function codec_ini_emit(node, path,    resolved, result, i, key, child, child_path, nested, collection) {
+function codec_ini_emit(node, path,    resolved, result, i, key, child, child_path, nested, collection, merge_free, count) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] != "mapping") fail("INI encoding requires mappings")
-    collection = mapping_key_set(resolved)
+    merge_free = !(resolved in mapping_has_merge)
+    if (merge_free) {
+        count = mapping_count[resolved]
+    } else {
+        collection = mapping_key_set(resolved)
+        count = collection_count[collection]
+    }
     result = path == "" ? "" : "[" path "]\n"
     nested = ""
-    for (i = 1; i <= collection_count[collection]; i++) {
-        key = collection_key[collection, i]
-        child = resolve_alias(mapping_lookup(resolved, key))
+    for (i = 1; i <= count; i++) {
+        key = merge_free ? mapping_key[resolved, i] : collection_key[collection, i]
+        child = resolve_alias(merge_free ? mapping_child[resolved, i] : mapping_lookup(resolved, key))
         if (node_kind[child] == "mapping") {
             child_path = path == "" ? key : path "." key
             nested = nested (nested == "" ? "" : "\n") codec_ini_emit(child, child_path)
@@ -1116,7 +1160,8 @@ function codec_xml_name_valid(name) {
     return name ~ /^[A-Za-z_:][A-Za-z0-9_.:-]*$/
 }
 
-function codec_xml_entity(value,    result, i, semi, entity, codepoint, j, digit, base) {
+function codec_xml_entity(value,    result, i, semi, entity, codepoint, base) {
+    if (!index(value, "&")) return value
     result = ""
     for (i = 1; i <= length(value); i++) {
         if (substr(value, i, 1) != "&") {
@@ -1135,11 +1180,7 @@ function codec_xml_entity(value,    result, i, semi, entity, codepoint, j, digit
             base = substr(entity, 2, 1) ~ /[xX]/ ? 16 : 10
             entity = substr(entity, base == 16 ? 3 : 2)
             if (entity == "" || (base == 16 && entity !~ /^[0-9A-Fa-f]+$/) || (base == 10 && entity !~ /^[0-9]+$/)) fail("invalid XML character reference")
-            codepoint = 0
-            for (j = 1; j <= length(entity); j++) {
-                digit = codec_hex_value(substr(entity, j, 1))
-                codepoint = codepoint * base + digit
-            }
+            codepoint = base_integer(entity, base) + 0
             if (!codec_xml_codepoint_valid(codepoint)) fail("invalid XML character reference")
             result = result unicode_utf8(codepoint)
         } else fail("XML named entities are limited to the five predefined entities")
@@ -1148,15 +1189,36 @@ function codec_xml_entity(value,    result, i, semi, entity, codepoint, j, digit
     return result
 }
 
+function codec_xml_trim() {
+    if (codec_xml_position > 4096) {
+        codec_xml_source = substr(codec_xml_source, codec_xml_position)
+        codec_xml_position = 1
+    }
+}
+
+function codec_xml_find(needle, start,    step, nlen, pos, found, len) {
+    nlen = length(needle)
+    len = length(codec_xml_source)
+    step = 256
+    pos = start
+    while (pos <= len) {
+        found = index(substr(codec_xml_source, pos, step + nlen - 1), needle)
+        if (found) return (pos - start) + found
+        pos += step
+    }
+    return 0
+}
+
 function codec_xml_skip_misc(    ending) {
     while (1) {
         codec_xml_skip_space()
+        codec_xml_trim()
         if (substr(codec_xml_source, codec_xml_position, 4) == "<!--") {
-            ending = index(substr(codec_xml_source, codec_xml_position + 4), "-->")
+            ending = codec_xml_find("-->", codec_xml_position + 4)
             if (!ending) fail("unterminated XML comment")
             codec_xml_position += ending + 6
         } else if (substr(codec_xml_source, codec_xml_position, 2) == "<?") {
-            ending = index(substr(codec_xml_source, codec_xml_position + 2), "?>")
+            ending = codec_xml_find("?>", codec_xml_position + 2)
             if (!ending) fail("unterminated XML processing instruction")
             codec_xml_position += ending + 3
         } else break
@@ -1177,10 +1239,11 @@ function codec_xml_add_child(node, key, child,    existing, sequence) {
     sequence = new_node("sequence", 0, "", "", "")
     add_sequence(sequence, expression_clone_node(existing), 0)
     add_sequence(sequence, child, 0)
-    expression_replace_node(existing, sequence)
+    expression_replace_node(existing, sequence, 1)
 }
 
 function codec_xml_element(    name, attr, quote, start, raw, node, child, child_name, text, closing, ending, has_structure) {
+    codec_xml_trim()
     if (substr(codec_xml_source, codec_xml_position, 1) != "<") fail("expected XML element")
     codec_xml_position++
     name = codec_xml_name()
@@ -1194,7 +1257,7 @@ function codec_xml_element(    name, attr, quote, start, raw, node, child, child
         quote = substr(codec_xml_source, codec_xml_position++, 1)
         if (quote != "\"" && quote != "'") fail("XML attribute value must be quoted")
         start = codec_xml_position
-        ending = index(substr(codec_xml_source, codec_xml_position), quote)
+        ending = codec_xml_find(quote, codec_xml_position)
         if (!ending) fail("unterminated XML attribute")
         raw = substr(codec_xml_source, start, ending - 1)
         codec_xml_position += ending
@@ -1211,6 +1274,7 @@ function codec_xml_element(    name, attr, quote, start, raw, node, child, child
     codec_xml_position++
     text = ""
     while (1) {
+        codec_xml_trim()
         if (codec_xml_position > length(codec_xml_source)) fail("unterminated XML element: " name)
         if (substr(codec_xml_source, codec_xml_position, 2) == "</") {
             codec_xml_position += 2
@@ -1221,20 +1285,20 @@ function codec_xml_element(    name, attr, quote, start, raw, node, child, child
             break
         }
         if (substr(codec_xml_source, codec_xml_position, 9) == "<![CDATA[") {
-            ending = index(substr(codec_xml_source, codec_xml_position + 9), "]]>")
+            ending = codec_xml_find("]]>", codec_xml_position + 9)
             if (!ending) fail("unterminated XML CDATA section")
             text = text substr(codec_xml_source, codec_xml_position + 9, ending - 1)
             codec_xml_position += ending + 11
             continue
         }
         if (substr(codec_xml_source, codec_xml_position, 4) == "<!--") {
-            ending = index(substr(codec_xml_source, codec_xml_position + 4), "-->")
+            ending = codec_xml_find("-->", codec_xml_position + 4)
             if (!ending) fail("unterminated XML comment")
             codec_xml_position += ending + 6
             continue
         }
         if (substr(codec_xml_source, codec_xml_position, 2) == "<?") {
-            ending = index(substr(codec_xml_source, codec_xml_position + 2), "?>")
+            ending = codec_xml_find("?>", codec_xml_position + 2)
             if (!ending) fail("unterminated XML processing instruction")
             codec_xml_position += ending + 3
             continue
@@ -1256,13 +1320,10 @@ function codec_xml_element(    name, attr, quote, start, raw, node, child, child
     return node
 }
 
-function codec_xml_decode(value,    root, child, name, i, byte) {
+function codec_xml_decode(value,    root, child, name) {
     if (max_input_bytes > 0 && length(value) > max_input_bytes) fail("embedded XML size limit exceeded (max " max_input_bytes " bytes)")
     if (toupper(value) ~ /<!DOCTYPE/ || toupper(value) ~ /<!ENTITY/) fail("XML DTDs and entity declarations are disabled")
-    for (i = 1; i <= length(value); i++) {
-        byte = codec_byte(substr(value, i, 1))
-        if (byte < 32 && byte != 9 && byte != 10 && byte != 13) fail("XML contains a forbidden control character")
-    }
+    if (value ~ XML_CTRL_RE || (has_nul_char && index(value, CHR_NUL))) fail("XML contains a forbidden control character")
     codec_xml_source = value
     codec_xml_position = 1
     if (substr(codec_xml_source, 1, 3) == sprintf("%c%c%c", 239, 187, 191)) codec_xml_position = 4
@@ -1285,7 +1346,7 @@ function codec_xml_escape(value, attribute,    result) {
     return result
 }
 
-function codec_xml_emit_element(name, node,    resolved, result, i, key, child, content, has_children, j, collection) {
+function codec_xml_emit_element(name, node,    resolved, result, i, key, child, content, has_children, j, collection, merge_free, count) {
     if (!codec_xml_name_valid(name)) fail("invalid XML element name: " name)
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "scalar") {
@@ -1293,11 +1354,17 @@ function codec_xml_emit_element(name, node,    resolved, result, i, key, child, 
         return "<" name ">" codec_xml_escape(expression_to_string(resolved), 0) "</" name ">"
     }
     if (node_kind[resolved] != "mapping") fail("XML elements must be scalar or mapping values")
-    collection = mapping_key_set(resolved)
+    merge_free = !(resolved in mapping_has_merge)
+    if (merge_free) {
+        count = mapping_count[resolved]
+    } else {
+        collection = mapping_key_set(resolved)
+        count = collection_count[collection]
+    }
     result = "<" name
-    for (i = 1; i <= collection_count[collection]; i++) {
-        key = collection_key[collection, i]
-        child = resolve_alias(mapping_lookup(resolved, key))
+    for (i = 1; i <= count; i++) {
+        key = merge_free ? mapping_key[resolved, i] : collection_key[collection, i]
+        child = resolve_alias(merge_free ? mapping_child[resolved, i] : mapping_lookup(resolved, key))
         if (substr(key, 1, 2) == "+@") {
             if (node_kind[child] != "scalar") fail("XML attributes must be scalar")
             if (!codec_xml_name_valid(substr(key, 3))) fail("invalid XML attribute name: " substr(key, 3))
@@ -1307,10 +1374,10 @@ function codec_xml_emit_element(name, node,    resolved, result, i, key, child, 
     }
     if (!has_children && content == "") return result "/>"
     result = result ">" codec_xml_escape(content, 0)
-    for (i = 1; i <= collection_count[collection]; i++) {
-        key = collection_key[collection, i]
+    for (i = 1; i <= count; i++) {
+        key = merge_free ? mapping_key[resolved, i] : collection_key[collection, i]
         if (substr(key, 1, 1) == "+") continue
-        child = resolve_alias(mapping_lookup(resolved, key))
+        child = resolve_alias(merge_free ? mapping_child[resolved, i] : mapping_lookup(resolved, key))
         if (node_kind[child] == "sequence") {
             for (j = 1; j <= sequence_count[child]; j++) result = result codec_xml_emit_element(key, sequence_child[child, j])
         } else result = result codec_xml_emit_element(key, child)
@@ -1321,6 +1388,10 @@ function codec_xml_emit_element(name, node,    resolved, result, i, key, child, 
 function codec_xml_encode(node,    resolved, collection, key) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] != "mapping") fail("XML encoding requires a mapping with exactly one root element")
+    if (!(resolved in mapping_has_merge)) {
+        if (mapping_count[resolved] != 1) fail("XML encoding requires a mapping with exactly one root element")
+        return codec_xml_emit_element(mapping_key[resolved, 1], mapping_child[resolved, 1]) "\n"
+    }
     collection = mapping_key_set(resolved)
     if (collection_count[collection] != 1) fail("XML encoding requires a mapping with exactly one root element")
     key = collection_key[collection, 1]
@@ -1358,8 +1429,8 @@ function codec_json_string(    result, char, escaped, digits, codepoint, high, l
         if (codec_json_position > length(codec_json_source)) fail("unterminated JSON escape")
         escaped = substr(codec_json_source, codec_json_position++, 1)
         if (escaped == "\"" || escaped == "\\" || escaped == "/") result = result escaped
-        else if (escaped == "b") result = result sprintf("%c", 8)
-        else if (escaped == "f") result = result sprintf("%c", 12)
+        else if (escaped == "b") result = result CHR_BS
+        else if (escaped == "f") result = result CHR_FF
         else if (escaped == "n") result = result "\n"
         else if (escaped == "r") result = result "\r"
         else if (escaped == "t") result = result "\t"
@@ -1462,46 +1533,7 @@ function codec_json_decode(value,    node) {
     return node
 }
 
-function codec_yaml_process_line(raw, source_line,    clean, next_char) {
-    if (multiline_scalar_active) {
-        multiline_scalar_text = multiline_scalar_text "\n" raw
-        if (!multiline_quote_is_open(multiline_scalar_text, multiline_scalar_delimiter)) {
-            process_line(multiline_scalar_text, multiline_scalar_line)
-            multiline_scalar_active = 0
-            multiline_scalar_text = ""
-        }
-        return
-    }
-    if (multiline_flow_active) {
-        if (raw ~ /^[[:space:]]*#/) {
-            multiline_flow_comment_break = 1
-            flow_pending_comment_add(raw, source_line)
-            return
-        }
-        if (multiline_flow_comment_break) {
-            clean = trim(multiline_flow_text)
-            clean = substr(clean, length(clean), 1)
-            next_char = substr(trim(raw), 1, 1)
-            if (clean != "," && next_char != "," && next_char != "}" && next_char != "]") fail("flow entries separated by a comment require a comma")
-            multiline_flow_comment_break = 0
-        }
-        clean = strip_flow_line_comment(raw)
-        if (trim(clean) == "") return
-        flow_position_bind_pending(length(multiline_flow_text) + 2)
-        flow_position_append(raw, clean, source_line)
-        multiline_flow_text = multiline_flow_text " " clean
-        if (flow_balance(multiline_flow_text) <= 0) {
-            process_line(multiline_flow_text, multiline_flow_line)
-            flow_position_clear()
-            multiline_flow_active = 0
-            multiline_flow_text = ""
-        }
-        return
-    }
-    process_line(raw, source_line)
-}
-
-function codec_yaml_decode(value,    saved_document_index, saved_file_offset, saved_file_index, saved_filename, saved_combined, saved_inplace, saved_pending_comment, saved_pending_comment_start, saved_pending_comment_end, saved_last_content_node, saved_last_content_is_key, saved_explicit_block_node, embedded_document, source_base, line, next_newline, source_line, root, node, start_node, last_document, anchor_index, key) {
+function codec_yaml_decode(value,    saved_document_index, saved_file_offset, saved_file_index, saved_filename, saved_combined, saved_inplace, saved_embedded, saved_pending_comment, saved_pending_comment_start, saved_pending_comment_end, saved_last_content_node, saved_last_content_is_key, saved_explicit_block_node, embedded_document, source_base, line_count, yaml_lines, i, source_line, root, node, start_node, start_pending, start_alias, start_merge, last_document, anchor_index, key) {
     if (max_input_bytes > 0 && length(value) > max_input_bytes) fail("embedded YAML size limit exceeded (max " max_input_bytes " bytes)")
     saved_document_index = document_index
     saved_file_offset = file_document_offset
@@ -1509,6 +1541,7 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     saved_filename = current_input_filename
     saved_combined = combined_files_mode
     saved_inplace = inplace_mode
+    saved_embedded = codec_yaml_embedded
     saved_pending_comment = parser_pending_comment
     saved_pending_comment_start = parser_pending_comment_start
     saved_pending_comment_end = parser_pending_comment_end
@@ -1516,6 +1549,9 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     saved_last_content_is_key = parser_last_content_is_key
     saved_explicit_block_node = explicit_block_node
     start_node = node_count + 1
+    start_pending = pending_node_count + 1
+    start_alias = alias_node_count + 1
+    start_merge = merge_mapping_count + 1
 
     embedded_document = 1000000 + (++codec_yaml_serial * 1000)
     source_base = embedded_document
@@ -1525,6 +1561,7 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     current_input_filename = "<embedded>"
     combined_files_mode = 0
     inplace_mode = 0
+    codec_yaml_embedded = 1
     parser_pending_comment = ""
     parser_pending_comment_start = 0
     parser_pending_comment_end = 0
@@ -1538,17 +1575,9 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     document_ended = 0
 
     source_line = source_base
-    while (1) {
-        next_newline = index(value, "\n")
-        if (next_newline) {
-            line = substr(value, 1, next_newline - 1)
-            value = substr(value, next_newline + 1)
-        } else {
-            line = value
-            value = ""
-        }
-        codec_yaml_process_line(line, ++source_line)
-        if (!next_newline) break
+    line_count = split(value, yaml_lines, "\n")
+    for (i = 1; i <= line_count; i++) {
+        yaml_feed_line(yaml_lines[i], ++source_line, 0)
     }
     if (multiline_scalar_active) fail("unclosed quoted scalar in embedded YAML")
     if (multiline_flow_active) fail("unclosed flow collection in embedded YAML")
@@ -1556,9 +1585,13 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     parser_flush_pending_foot()
     fail_pending_explicit_keys(source_line + 1)
     if (!(embedded_document in document_root)) create_empty_document(source_line + 1)
-    finalize_nodes()
-    validate_aliases()
-    validate_merges()
+    finalize_nodes(start_pending)
+    validate_aliases(start_alias)
+    validate_merges(start_merge)
+    for (i = start_alias; i <= alias_node_count; i++) delete alias_nodes[i]
+    alias_node_count = start_alias - 1
+    for (i = start_merge; i <= merge_mapping_count; i++) delete merge_mappings[i]
+    merge_mapping_count = start_merge - 1
     root = document_root[embedded_document]
 
     last_document = document_index
@@ -1574,15 +1607,16 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
             key = document_index SUBSEP document_anchor_name[document_index, anchor_index]
             delete anchor_target[key]
             delete document_anchor_name[document_index, anchor_index]
-            delete document_anchor_node[document_index, anchor_index]
         }
         delete document_anchor_count[document_index]
-        delete document_root[document_index]
+        if (document_index in document_root) {
+            delete root_document[document_root[document_index]]
+            delete document_root[document_index]
+        }
         delete document_file_index[document_index]
         delete document_filename[document_index]
         delete document_has_content[document_index]
         delete document_explicit[document_index]
-        delete document_ended_line[document_index]
         delete document_directive_pending[document_index]
     }
     clear_structure()
@@ -1596,6 +1630,7 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     current_input_filename = saved_filename
     combined_files_mode = saved_combined
     inplace_mode = saved_inplace
+    codec_yaml_embedded = saved_embedded
     parser_pending_comment = saved_pending_comment
     parser_pending_comment_start = saved_pending_comment_start
     parser_pending_comment_end = saved_pending_comment_end
@@ -1605,23 +1640,28 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     return root
 }
 
-function local_file_read(path,    line, result, status, bytes, separator) {
+function local_file_read(path,    line, chunk, chunk_lines, chunk_count, chunks, status, bytes) {
     if (path == "" || index(path, "\n") || index(path, "\r")) fail("load path must be a non-empty single line")
-    result = ""
-    separator = ""
+    chunk = ""
+    chunk_lines = 0
+    chunk_count = 0
     while ((status = (getline line < path)) > 0) {
         bytes += length(line) + 1
         if (max_input_bytes > 0 && bytes > max_input_bytes) {
             close(path)
             fail("loaded file size limit exceeded (max " max_input_bytes " bytes)")
         }
-        result = result separator line
-        separator = "\n"
+        chunk = chunk line "\n"
+        if (++chunk_lines >= 256) {
+            chunks[++chunk_count] = chunk
+            chunk = ""
+            chunk_lines = 0
+        }
     }
     close(path)
     if (status < 0) fail("could not load file: " path)
-    if (separator != "") result = result "\n"
-    return result
+    if (chunk != "") chunks[++chunk_count] = chunk
+    return codec_join_chunks(chunks, chunk_count)
 }
 
 function codec_read_file(path) {

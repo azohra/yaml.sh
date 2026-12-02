@@ -154,50 +154,62 @@ function scalar_value(value,    quote, inner) {
     return value
 }
 
-function scalar_type(raw, tag, value,    lowered, normalized_tag) {
-    normalized_tag = tag
-    sub(/^tag:yaml.org,2002:/, "", normalized_tag)
-
-    if (normalized_tag == "str") {
-        return "string"
-    }
-    if (normalized_tag == "null" || normalized_tag == "bool" || normalized_tag == "int" || normalized_tag == "float" || normalized_tag == "timestamp") {
-        return normalized_tag
-    }
+function scalar_type(raw, tag, value,    lowered, normalized_tag, first) {
     if (tag != "") {
+        normalized_tag = tag
+        sub(/^tag:yaml.org,2002:/, "", normalized_tag)
+        if (normalized_tag == "str") {
+            return "string"
+        }
+        if (normalized_tag == "null" || normalized_tag == "bool" || normalized_tag == "int" || normalized_tag == "float" || normalized_tag == "timestamp") {
+            return normalized_tag
+        }
         return "tagged"
     }
 
     raw = trim(raw)
-    if ((substr(raw, 1, 1) == "\"" && substr(raw, length(raw), 1) == "\"") ||
-        (substr(raw, 1, 1) == SQ && substr(raw, length(raw), 1) == SQ)) {
+    first = substr(raw, 1, 1)
+    if ((first == "\"" && substr(raw, length(raw), 1) == "\"") ||
+        (first == SQ && substr(raw, length(raw), 1) == SQ)) {
         return "string"
     }
 
-    lowered = tolower(value)
-    if (value == "~" || lowered == "null" || value == "") {
+    if (value == "" || value == "~") {
         return "null"
     }
-    if (lowered == "true" || lowered == "false") {
-        return "bool"
-    }
-    if (value ~ /^[-+]?(0|[1-9][0-9_]*)$/ || value ~ /^[-+]?0b[01_]+$/ || value ~ /^[-+]?0o[0-7_]+$/ || value ~ /^[-+]?0x[0-9a-fA-F_]+$/) {
+    if (value ~ /^(0|[1-9][0-9]*)$/) {
         return "int"
     }
-    if (value ~ /^[-+]?[0-9][0-9_]*\.[0-9_]*([eE][-+]?[0-9]+)?$/ ||
-        value ~ /^[-+]?\.[0-9_]+([eE][-+]?[0-9]+)?$/ ||
-        value ~ /^[-+]?[0-9][0-9_]*[eE][-+]?[0-9]+$/ || lowered ~ /^[-+]?\.(inf|nan)$/) {
-        return "float"
+    first = substr(value, 1, 1)
+    if (index("0123456789+-.", first)) {
+        if (value ~ /^[-+]?(0|[1-9][0-9_]*)$/ || value ~ /^[-+]?0b[01_]+$/ || value ~ /^[-+]?0o[0-7_]+$/ || value ~ /^[-+]?0x[0-9a-fA-F_]+$/) {
+            return "int"
+        }
+        if (value ~ /^[-+]?[0-9][0-9_]*\.[0-9_]*([eE][-+]?[0-9]+)?$/ ||
+            value ~ /^[-+]?\.[0-9_]+([eE][-+]?[0-9]+)?$/ ||
+            value ~ /^[-+]?[0-9][0-9_]*[eE][-+]?[0-9]+$/ || tolower(value) ~ /^[-+]?\.(inf|nan)$/) {
+            return "float"
+        }
+        if (value ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]([Tt]|[[:space:]]|$)/) {
+            return "timestamp"
+        }
+        return "string"
     }
-    if (value ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]([Tt]|[[:space:]]|$)/) {
-        return "timestamp"
+    if (first == "n" || first == "N" || first == "t" || first == "T" || first == "f" || first == "F") {
+        lowered = tolower(value)
+        if (lowered == "null") {
+            return "null"
+        }
+        if (lowered == "true" || lowered == "false") {
+            return "bool"
+        }
     }
     return "string"
 }
 
-function strip_inline_comment(value,    i, char, previous, quote, escaped, braces, brackets) {
+function presentation_comment_position(value,    i, char, previous, quote, escaped, braces, brackets) {
     if (!index(value, "#")) {
-        return trim(value)
+        return 0
     }
     quote = ""
     escaped = 0
@@ -208,20 +220,14 @@ function strip_inline_comment(value,    i, char, previous, quote, escaped, brace
         char = substr(value, i, 1)
         previous = (i > 1 ? substr(value, i - 1, 1) : "")
 
-        if (escaped) {
-            escaped = 0
-            continue
-        }
-        if (quote == "\"" && char == "\\") {
-            escaped = 1
-            continue
-        }
         if (quote != "") {
-            if (quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
+            if (escaped) {
+                escaped = 0
+            } else if (quote == "\"" && char == "\\") {
+                escaped = 1
+            } else if (quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
                 i++
-                continue
-            }
-            if (char == quote) {
+            } else if (char == quote) {
                 quote = ""
             }
             continue
@@ -237,10 +243,15 @@ function strip_inline_comment(value,    i, char, previous, quote, escaped, brace
         } else if (char == "]" && brackets > 0) {
             brackets--
         } else if (char == "#" && braces == 0 && brackets == 0 && (i == 1 || previous ~ /[[:space:]]/)) {
-            return trim(substr(value, 1, i - 1))
+            return i
         }
     }
-    return trim(value)
+    return 0
+}
+
+function strip_inline_comment(value,    comment_at) {
+    comment_at = presentation_comment_position(value)
+    return trim(comment_at ? substr(value, 1, comment_at - 1) : value)
 }
 
 function strip_flow_line_comment(value,    i, char, previous, quote, escaped) {
@@ -432,6 +443,9 @@ function flow_opening(value,    square, brace) {
 }
 
 function find_top_level_colon(value, require_space,    i, char, next_char, previous, quote, escaped, braces, brackets) {
+    if (!index(value, ":")) {
+        return 0
+    }
     quote = ""
     escaped = 0
     braces = 0
@@ -480,6 +494,9 @@ function find_top_level_colon(value, require_space,    i, char, next_char, previ
 }
 
 function find_mapping_separator(value, require_space,    offset, remainder, space, separator) {
+    if (!index(value, ":")) {
+        return 0
+    }
     if (value ~ /^\*[^[:space:]]+:$/ &&
         index(value, "[") == 0 && index(value, "]") == 0 &&
         index(value, "{") == 0 && index(value, "}") == 0 &&

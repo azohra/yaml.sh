@@ -21,7 +21,7 @@ function patch_pointer_encode(token,    result) {
     return result
 }
 
-function patch_pointer_find(root, pointer, allow_append,    remaining, slash, token, current, resolved, child, index_value) {
+function patch_pointer_find(root, pointer, allow_append,    remaining, slash, token, current, resolved, child, index_value, patch_pointer_target) {
     patch_pointer_parent = 0
     patch_pointer_target = 0
     patch_pointer_token = ""
@@ -91,6 +91,14 @@ function expression_semantic_equal(left, right,    left_node, right_node, i, col
         return 1
     }
     if (expression_mapping_length(left_node) != expression_mapping_length(right_node)) return 0
+    if (!(left_node in mapping_has_merge)) {
+        for (i = 1; i <= mapping_count[left_node]; i++) {
+            key = mapping_key[left_node, i]
+            child = mapping_lookup(right_node, key)
+            if (!child || !expression_semantic_equal(mapping_child[left_node, i], child)) return 0
+        }
+        return 1
+    }
     collection = mapping_key_set(left_node)
     for (i = 1; i <= collection_count[collection]; i++) {
         key = collection_key[collection, i]
@@ -106,7 +114,7 @@ function patch_sequence_insert(parent, index_value, value,    replacement, i) {
         if (i == index_value) add_sequence(replacement, expression_clone_node(value), 0)
         if (i < sequence_count[parent]) add_sequence(replacement, expression_clone_node(sequence_child[parent, i + 1]), 0)
     }
-    expression_replace_node(parent, replacement)
+    expression_replace_node(parent, replacement, 1)
     return expression_last_replace_changed
 }
 
@@ -200,7 +208,7 @@ function merge_patch_apply(target, patch,    resolved_target, resolved_patch, co
         return
     }
     if (node_kind[resolved_target] != "mapping") {
-        expression_replace_node(target, new_node("mapping", 0, "", "", ""))
+        expression_replace_node(target, new_node("mapping", 0, "", "", ""), 1)
         if (expression_last_replace_changed) expression_mark_changed(target)
         resolved_target = resolve_alias(target)
     }
@@ -221,7 +229,7 @@ function merge_patch_apply(target, patch,    resolved_target, resolved_patch, co
             expression_missing_parent[placeholder] = resolved_target
             expression_missing_key[placeholder] = key
             if (node_kind[child] == "mapping") {
-                expression_replace_node(placeholder, new_node("mapping", 0, "", "", ""))
+                expression_replace_node(placeholder, new_node("mapping", 0, "", "", ""), 1)
                 merge_patch_apply(placeholder, child)
             } else {
                 expression_replace_node(placeholder, child)
@@ -377,7 +385,167 @@ function schema_trial(instance, schema, instance_path, schema_path, root,    err
     return sequence_count[errors] == 0
 }
 
-function schema_validate(instance, schema, errors, instance_path, schema_path, root,    resolved_schema, resolved_instance, valid, keyword, type_node, i, j, child, collection, key, property_schema, instance_child, required, matched, count, keys, divisor, quotient, number, size, pattern, properties, pattern_properties, additional, covered, item_start, contains_count, min_contains, max_contains, ref, referenced, active_key, dependent, dependency, name_node, name_schema, conditional, numeric_text) {
+function schema_validate_mapping(resolved_instance, resolved_schema, errors, instance_path, schema_path, root,    valid, size, required, i, j, name_node, key, properties, resolved_properties, pattern_properties, resolved_pattern_properties, pattern_keys, additional, name_schema, merge_free, prop_count, collection, instance_child, covered, property_schema, pattern, child, dependent, keys, dependency) {
+    valid = 1
+    if (mapping_lookup(resolved_schema, "minProperties") || mapping_lookup(resolved_schema, "maxProperties")) {
+        size = expression_mapping_length(resolved_instance)
+        if (!schema_check_bound(resolved_schema, "minProperties", size, "min", 1, errors, instance_path, schema_path, "object has too few properties")) valid = 0
+        if (!schema_check_bound(resolved_schema, "maxProperties", size, "max", 1, errors, instance_path, schema_path, "object has too many properties")) valid = 0
+    }
+    required = mapping_lookup(resolved_schema, "required")
+    if (required) {
+        required = resolve_alias(required)
+        if (node_kind[required] != "sequence") fail("JSON Schema required must be an array")
+        for (i = 1; i <= sequence_count[required]; i++) {
+            name_node = resolve_alias(sequence_child[required, i])
+            if (node_kind[name_node] != "scalar" || node_type[name_node] != "string") fail("JSON Schema required names must be strings")
+            key = node_value[name_node]
+            if (!mapping_lookup(resolved_instance, key)) {
+                schema_add_error(errors, instance_path, schema_path "/required", "required", "required property is missing: " key)
+                valid = 0
+            }
+        }
+    }
+    properties = mapping_lookup(resolved_schema, "properties")
+    resolved_properties = properties ? resolve_alias(properties) : 0
+    if (properties && node_kind[resolved_properties] != "mapping") fail("JSON Schema properties must be an object")
+    pattern_properties = mapping_lookup(resolved_schema, "patternProperties")
+    resolved_pattern_properties = pattern_properties ? resolve_alias(pattern_properties) : 0
+    if (pattern_properties && node_kind[resolved_pattern_properties] != "mapping") fail("JSON Schema patternProperties must be an object")
+    pattern_keys = pattern_properties ? mapping_key_set(resolved_pattern_properties) : 0
+    additional = mapping_lookup(resolved_schema, "additionalProperties")
+    name_schema = mapping_lookup(resolved_schema, "propertyNames")
+    if (name_schema || properties || pattern_properties || additional) {
+        merge_free = !(resolved_instance in mapping_has_merge)
+        if (merge_free) {
+            prop_count = mapping_count[resolved_instance]
+        } else {
+            collection = mapping_key_set(resolved_instance)
+            prop_count = collection_count[collection]
+        }
+        for (i = 1; i <= prop_count; i++) {
+            key = merge_free ? mapping_key[resolved_instance, i] : collection_key[collection, i]
+            instance_child = merge_free ? mapping_child[resolved_instance, i] : mapping_lookup(resolved_instance, key)
+            if (name_schema) {
+                name_node = expression_scalar(key, "string")
+                if (!schema_validate(name_node, name_schema, errors, instance_path "/" patch_pointer_encode(key), schema_path "/propertyNames", root)) valid = 0
+            }
+            covered = 0
+            if (properties) {
+                property_schema = mapping_lookup(resolved_properties, key)
+                if (property_schema) {
+                    covered = 1
+                    if (!schema_validate(instance_child, property_schema, errors, instance_path "/" patch_pointer_encode(key), schema_path "/properties/" patch_pointer_encode(key), root)) valid = 0
+                }
+            }
+            if (pattern_properties) {
+                for (j = 1; j <= collection_count[pattern_keys]; j++) {
+                    pattern = collection_key[pattern_keys, j]
+                    if (key ~ pattern) {
+                        covered = 1
+                        if (!schema_validate(instance_child, mapping_lookup(resolved_pattern_properties, pattern), errors, instance_path "/" patch_pointer_encode(key), schema_path "/patternProperties/" patch_pointer_encode(pattern), root)) valid = 0
+                    }
+                }
+            }
+            if (!covered && additional) {
+                child = resolve_alias(additional)
+                if (node_kind[child] == "scalar" && node_type[child] == "bool") {
+                    if (!schema_boolean(child, "additionalProperties")) {
+                        schema_add_error(errors, instance_path "/" patch_pointer_encode(key), schema_path "/additionalProperties", "additionalProperties", "additional property is not allowed")
+                        valid = 0
+                    }
+                } else if (!schema_validate(instance_child, child, errors, instance_path "/" patch_pointer_encode(key), schema_path "/additionalProperties", root)) valid = 0
+            }
+        }
+    }
+    dependent = mapping_lookup(resolved_schema, "dependentRequired")
+    if (dependent) {
+        dependent = resolve_alias(dependent)
+        if (node_kind[dependent] != "mapping") fail("JSON Schema dependentRequired must be an object")
+        keys = mapping_key_set(dependent)
+        for (i = 1; i <= collection_count[keys]; i++) {
+            key = collection_key[keys, i]
+            if (!mapping_lookup(resolved_instance, key)) continue
+            dependency = resolve_alias(mapping_lookup(dependent, key))
+            if (node_kind[dependency] != "sequence") fail("JSON Schema dependentRequired entries must be arrays")
+            for (j = 1; j <= sequence_count[dependency]; j++) {
+                name_node = resolve_alias(sequence_child[dependency, j])
+                if (node_kind[name_node] != "scalar" || node_type[name_node] != "string") fail("JSON Schema dependentRequired names must be strings")
+                if (!mapping_lookup(resolved_instance, node_value[name_node])) {
+                    schema_add_error(errors, instance_path, schema_path "/dependentRequired/" patch_pointer_encode(key), "dependentRequired", "dependent property is missing: " node_value[name_node])
+                    valid = 0
+                }
+            }
+        }
+    }
+    dependent = mapping_lookup(resolved_schema, "dependentSchemas")
+    if (dependent) {
+        dependent = resolve_alias(dependent)
+        if (node_kind[dependent] != "mapping") fail("JSON Schema dependentSchemas must be an object")
+        keys = mapping_key_set(dependent)
+        for (i = 1; i <= collection_count[keys]; i++) {
+            key = collection_key[keys, i]
+            if (mapping_lookup(resolved_instance, key) &&
+                !schema_validate(resolved_instance, mapping_lookup(dependent, key), errors, instance_path, schema_path "/dependentSchemas/" patch_pointer_encode(key), root)) valid = 0
+        }
+    }
+    return valid
+}
+
+function schema_validate_sequence(resolved_instance, resolved_schema, errors, instance_path, schema_path, root,    valid, size, child, fp_serial, i, j, fp, item_start, contains_count, min_node, min_contains, max_node, max_contains) {
+    valid = 1
+    size = sequence_count[resolved_instance]
+    if (!schema_check_bound(resolved_schema, "minItems", size, "min", 1, errors, instance_path, schema_path, "array has too few items")) valid = 0
+    if (!schema_check_bound(resolved_schema, "maxItems", size, "max", 1, errors, instance_path, schema_path, "array has too many items")) valid = 0
+    child = mapping_lookup(resolved_schema, "uniqueItems")
+    if (child && schema_boolean(child, "uniqueItems")) {
+        fp_serial = ++schema_unique_serial
+        for (i = 1; i <= size; i++) {
+            fp = fp_serial SUBSEP expression_fingerprint(sequence_child[resolved_instance, i])
+            if (fp in schema_unique_count) {
+                for (j = 1; j <= schema_unique_count[fp]; j++) {
+                    if (expression_semantic_equal(sequence_child[resolved_instance, schema_unique_item[fp, j]], sequence_child[resolved_instance, i])) {
+                        schema_add_error(errors, instance_path, schema_path "/uniqueItems", "uniqueItems", "array items are not unique")
+                        valid = 0
+                        i = size
+                        break
+                    }
+                }
+            }
+            schema_unique_item[fp, ++schema_unique_count[fp]] = i
+        }
+    }
+    child = mapping_lookup(resolved_schema, "prefixItems")
+    item_start = 1
+    if (child) {
+        child = resolve_alias(child)
+        if (node_kind[child] != "sequence") fail("JSON Schema prefixItems must be an array")
+        for (i = 1; i <= sequence_count[child] && i <= size; i++) {
+            if (!schema_validate(sequence_child[resolved_instance, i], sequence_child[child, i], errors, instance_path "/" (i - 1), schema_path "/prefixItems/" (i - 1), root)) valid = 0
+        }
+        item_start = sequence_count[child] + 1
+    }
+    child = mapping_lookup(resolved_schema, "items")
+    if (child) for (i = item_start; i <= size; i++) {
+        if (!schema_validate(sequence_child[resolved_instance, i], child, errors, instance_path "/" (i - 1), schema_path "/items", root)) valid = 0
+    }
+    child = mapping_lookup(resolved_schema, "contains")
+    if (child) {
+        contains_count = 0
+        for (i = 1; i <= size; i++) if (schema_trial(sequence_child[resolved_instance, i], child, instance_path "/" (i - 1), schema_path "/contains", root)) contains_count++
+        min_node = mapping_lookup(resolved_schema, "minContains")
+        min_contains = min_node ? schema_nonnegative_integer(min_node, "minContains") : 1
+        max_node = mapping_lookup(resolved_schema, "maxContains")
+        max_contains = max_node ? schema_nonnegative_integer(max_node, "maxContains") : -1
+        if (contains_count < min_contains || (max_contains >= 0 && contains_count > max_contains)) {
+            schema_add_error(errors, instance_path, schema_path "/contains", "contains", "array contains count is outside the allowed range")
+            valid = 0
+        }
+    }
+    return valid
+}
+
+function schema_validate(instance, schema, errors, instance_path, schema_path, root,    resolved_schema, resolved_instance, valid, keyword, type_node, i, j, child, matched, count, divisor, quotient, number, size, ref, referenced, active_key, conditional, numeric_text) {
     if (++schema_validation_depth > max_depth) fail("JSON Schema validation depth limit exceeded (max " max_depth ")")
     resolved_schema = resolve_alias(schema)
     resolved_instance = resolve_alias(instance)
@@ -432,7 +600,12 @@ function schema_validate(instance, schema, errors, instance_path, schema_path, r
         child = resolve_alias(child)
         if (node_kind[child] != "sequence") fail("JSON Schema enum must be an array")
         matched = 0
-        for (i = 1; i <= sequence_count[child]; i++) if (expression_semantic_equal(resolved_instance, sequence_child[child, i])) matched = 1
+        for (i = 1; i <= sequence_count[child]; i++) {
+            if (expression_semantic_equal(resolved_instance, sequence_child[child, i])) {
+                matched = 1
+                break
+            }
+        }
         if (!matched) {
             schema_add_error(errors, instance_path, schema_path "/enum", "enum", "value is not in enum")
             valid = 0
@@ -477,144 +650,19 @@ function schema_validate(instance, schema, errors, instance_path, schema_path, r
     }
 
     if (node_kind[resolved_instance] == "mapping") {
-        size = expression_mapping_length(resolved_instance)
-        if (!schema_check_bound(resolved_schema, "minProperties", size, "min", 1, errors, instance_path, schema_path, "object has too few properties")) valid = 0
-        if (!schema_check_bound(resolved_schema, "maxProperties", size, "max", 1, errors, instance_path, schema_path, "object has too many properties")) valid = 0
-        required = mapping_lookup(resolved_schema, "required")
-        if (required) {
-            required = resolve_alias(required)
-            if (node_kind[required] != "sequence") fail("JSON Schema required must be an array")
-            for (i = 1; i <= sequence_count[required]; i++) {
-                name_node = resolve_alias(sequence_child[required, i])
-                if (node_kind[name_node] != "scalar" || node_type[name_node] != "string") fail("JSON Schema required names must be strings")
-                key = node_value[name_node]
-                if (!mapping_lookup(resolved_instance, key)) {
-                    schema_add_error(errors, instance_path, schema_path "/required", "required", "required property is missing: " key)
-                    valid = 0
-                }
-            }
-        }
-        properties = mapping_lookup(resolved_schema, "properties")
-        if (properties && node_kind[resolve_alias(properties)] != "mapping") fail("JSON Schema properties must be an object")
-        pattern_properties = mapping_lookup(resolved_schema, "patternProperties")
-        if (pattern_properties && node_kind[resolve_alias(pattern_properties)] != "mapping") fail("JSON Schema patternProperties must be an object")
-        additional = mapping_lookup(resolved_schema, "additionalProperties")
-        name_schema = mapping_lookup(resolved_schema, "propertyNames")
-        collection = mapping_key_set(resolved_instance)
-        for (i = 1; i <= collection_count[collection]; i++) {
-            key = collection_key[collection, i]
-            instance_child = mapping_lookup(resolved_instance, key)
-            if (name_schema) {
-                name_node = expression_scalar(key, "string")
-                if (!schema_validate(name_node, name_schema, errors, instance_path "/" patch_pointer_encode(key), schema_path "/propertyNames", root)) valid = 0
-            }
-            covered = 0
-            if (properties) {
-                property_schema = mapping_lookup(resolve_alias(properties), key)
-                if (property_schema) {
-                    covered = 1
-                    if (!schema_validate(instance_child, property_schema, errors, instance_path "/" patch_pointer_encode(key), schema_path "/properties/" patch_pointer_encode(key), root)) valid = 0
-                }
-            }
-            if (pattern_properties) {
-                keys = mapping_key_set(resolve_alias(pattern_properties))
-                for (j = 1; j <= collection_count[keys]; j++) {
-                    pattern = collection_key[keys, j]
-                    if (key ~ pattern) {
-                        covered = 1
-                        if (!schema_validate(instance_child, mapping_lookup(resolve_alias(pattern_properties), pattern), errors, instance_path "/" patch_pointer_encode(key), schema_path "/patternProperties/" patch_pointer_encode(pattern), root)) valid = 0
-                    }
-                }
-            }
-            if (!covered && additional) {
-                child = resolve_alias(additional)
-                if (node_kind[child] == "scalar" && node_type[child] == "bool") {
-                    if (!schema_boolean(child, "additionalProperties")) {
-                        schema_add_error(errors, instance_path "/" patch_pointer_encode(key), schema_path "/additionalProperties", "additionalProperties", "additional property is not allowed")
-                        valid = 0
-                    }
-                } else if (!schema_validate(instance_child, child, errors, instance_path "/" patch_pointer_encode(key), schema_path "/additionalProperties", root)) valid = 0
-            }
-        }
-        dependent = mapping_lookup(resolved_schema, "dependentRequired")
-        if (dependent) {
-            dependent = resolve_alias(dependent)
-            if (node_kind[dependent] != "mapping") fail("JSON Schema dependentRequired must be an object")
-            keys = mapping_key_set(dependent)
-            for (i = 1; i <= collection_count[keys]; i++) {
-                key = collection_key[keys, i]
-                if (!mapping_lookup(resolved_instance, key)) continue
-                dependency = resolve_alias(mapping_lookup(dependent, key))
-                if (node_kind[dependency] != "sequence") fail("JSON Schema dependentRequired entries must be arrays")
-                for (j = 1; j <= sequence_count[dependency]; j++) {
-                    name_node = resolve_alias(sequence_child[dependency, j])
-                    if (node_kind[name_node] != "scalar" || node_type[name_node] != "string") fail("JSON Schema dependentRequired names must be strings")
-                    if (!mapping_lookup(resolved_instance, node_value[name_node])) {
-                        schema_add_error(errors, instance_path, schema_path "/dependentRequired/" patch_pointer_encode(key), "dependentRequired", "dependent property is missing: " node_value[name_node])
-                        valid = 0
-                    }
-                }
-            }
-        }
-        dependent = mapping_lookup(resolved_schema, "dependentSchemas")
-        if (dependent) {
-            dependent = resolve_alias(dependent)
-            if (node_kind[dependent] != "mapping") fail("JSON Schema dependentSchemas must be an object")
-            keys = mapping_key_set(dependent)
-            for (i = 1; i <= collection_count[keys]; i++) {
-                key = collection_key[keys, i]
-                if (mapping_lookup(resolved_instance, key) &&
-                    !schema_validate(resolved_instance, mapping_lookup(dependent, key), errors, instance_path, schema_path "/dependentSchemas/" patch_pointer_encode(key), root)) valid = 0
-            }
-        }
+        if (!schema_validate_mapping(resolved_instance, resolved_schema, errors, instance_path, schema_path, root)) valid = 0
     }
 
     if (node_kind[resolved_instance] == "sequence") {
-        size = sequence_count[resolved_instance]
-        if (!schema_check_bound(resolved_schema, "minItems", size, "min", 1, errors, instance_path, schema_path, "array has too few items")) valid = 0
-        if (!schema_check_bound(resolved_schema, "maxItems", size, "max", 1, errors, instance_path, schema_path, "array has too many items")) valid = 0
-        child = mapping_lookup(resolved_schema, "uniqueItems")
-        if (child && schema_boolean(child, "uniqueItems")) {
-            for (i = 1; i <= size; i++) for (j = i + 1; j <= size; j++) {
-                if (expression_semantic_equal(sequence_child[resolved_instance, i], sequence_child[resolved_instance, j])) {
-                    schema_add_error(errors, instance_path, schema_path "/uniqueItems", "uniqueItems", "array items are not unique")
-                    valid = 0
-                    i = size
-                    break
-                }
-            }
-        }
-        child = mapping_lookup(resolved_schema, "prefixItems")
-        item_start = 1
-        if (child) {
-            child = resolve_alias(child)
-            if (node_kind[child] != "sequence") fail("JSON Schema prefixItems must be an array")
-            for (i = 1; i <= sequence_count[child] && i <= size; i++) {
-                if (!schema_validate(sequence_child[resolved_instance, i], sequence_child[child, i], errors, instance_path "/" (i - 1), schema_path "/prefixItems/" (i - 1), root)) valid = 0
-            }
-            item_start = sequence_count[child] + 1
-        }
-        child = mapping_lookup(resolved_schema, "items")
-        if (child) for (i = item_start; i <= size; i++) {
-            if (!schema_validate(sequence_child[resolved_instance, i], child, errors, instance_path "/" (i - 1), schema_path "/items", root)) valid = 0
-        }
-        child = mapping_lookup(resolved_schema, "contains")
-        if (child) {
-            contains_count = 0
-            for (i = 1; i <= size; i++) if (schema_trial(sequence_child[resolved_instance, i], child, instance_path "/" (i - 1), schema_path "/contains", root)) contains_count++
-            min_contains = mapping_lookup(resolved_schema, "minContains") ? schema_nonnegative_integer(mapping_lookup(resolved_schema, "minContains"), "minContains") : 1
-            max_contains = mapping_lookup(resolved_schema, "maxContains") ? schema_nonnegative_integer(mapping_lookup(resolved_schema, "maxContains"), "maxContains") : -1
-            if (contains_count < min_contains || (max_contains >= 0 && contains_count > max_contains)) {
-                schema_add_error(errors, instance_path, schema_path "/contains", "contains", "array contains count is outside the allowed range")
-                valid = 0
-            }
-        }
+        if (!schema_validate_sequence(resolved_instance, resolved_schema, errors, instance_path, schema_path, root)) valid = 0
     }
 
     if (node_kind[resolved_instance] == "scalar" && node_type[resolved_instance] == "string") {
-        size = schema_utf8_length(node_value[resolved_instance])
-        if (!schema_check_bound(resolved_schema, "minLength", size, "min", 1, errors, instance_path, schema_path, "string is too short")) valid = 0
-        if (!schema_check_bound(resolved_schema, "maxLength", size, "max", 1, errors, instance_path, schema_path, "string is too long")) valid = 0
+        if (mapping_lookup(resolved_schema, "minLength") || mapping_lookup(resolved_schema, "maxLength")) {
+            size = schema_utf8_length(node_value[resolved_instance])
+            if (!schema_check_bound(resolved_schema, "minLength", size, "min", 1, errors, instance_path, schema_path, "string is too short")) valid = 0
+            if (!schema_check_bound(resolved_schema, "maxLength", size, "max", 1, errors, instance_path, schema_path, "string is too long")) valid = 0
+        }
         child = mapping_lookup(resolved_schema, "pattern")
         if (child) {
             child = resolve_alias(child)

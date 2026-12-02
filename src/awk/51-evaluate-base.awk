@@ -197,7 +197,7 @@ function expression_evaluate_base(kind, expression, input,    output, middle, le
     if (kind == "bind") {
         variable = expression_value[expression]
         had = variable in expression_variable_node
-        previous = expression_variable_node[variable]
+        previous = had ? expression_variable_node[variable] : ""
         if (eval_all_mode && expression == eval_all_top_expression) {
             left_stream = expression_evaluate(expression_left[expression], input)
             for (j = 1; j <= expression_stream_count[left_stream]; j++) {
@@ -226,7 +226,7 @@ function expression_evaluate_base(kind, expression, input,    output, middle, le
     if (kind == "reduce") {
         variable = expression_value[expression]
         had = variable in expression_variable_node
-        previous = expression_variable_node[variable]
+        previous = had ? expression_variable_node[variable] : ""
         if (eval_all_mode && expression == eval_all_top_expression) {
             left_stream = expression_evaluate(expression_left[expression], input)
             right_stream = expression_evaluate(expression_right[expression], input)

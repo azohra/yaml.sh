@@ -62,14 +62,33 @@ function expression_effective_root(node,    current) {
     return current
 }
 
-function explain_input_target(node,    current, document) {
-    current = expression_effective_root(node)
-    for (document = 0; document <= document_index; document++) {
-        if ((document in document_root) && document_root[document] == current) {
-            return 1
+function expression_path(node,    result, depth, current, edge, i, path_edge) {
+    result = new_node("sequence", 0, "", "", "")
+    depth = 0
+    current = node
+    while (current in node_parent) {
+        path_edge[++depth] = node_parent_edge[current]
+        current = node_parent[current]
+    }
+    for (i = depth; i >= 1; i--) {
+        edge = path_edge[i]
+        if (substr(edge, 1, 6) == "index ") {
+            add_sequence(result, expression_scalar(substr(edge, 7), "int"), 0)
+        } else {
+            add_sequence(result, expression_scalar(substr(edge, 5), "string"), 0)
         }
     }
-    return 0
+    return result
+}
+
+function expression_root(node,    current) {
+    current = node
+    while (current in node_parent) current = node_parent[current]
+    return current
+}
+
+function explain_input_target(node) {
+    return (expression_effective_root(node) in root_document)
 }
 
 function expression_input_file(node,    current) {
@@ -78,7 +97,6 @@ function expression_input_file(node,    current) {
 }
 
 function expression_mark_changed(node,    file) {
-    expression_any_change = 1
     file = expression_input_file(node)
     expression_file_changed[file] = 1
 }
@@ -196,50 +214,143 @@ function expression_envsubst(value, options,    result, i, char, closing, name, 
     return result
 }
 
-function expression_sort_mapping(node,    result, collection, count, i, j, key, sorted_key) {
-    result = new_node("mapping", 0, "", "", "")
-    collection = mapping_key_set(node)
-    count = collection_count[collection]
-    for (i = 1; i <= count; i++) {
-        key = collection_key[collection, i]
-        j = i
-        while (j > 1 && key < sorted_key[j - 1]) {
-            sorted_key[j] = sorted_key[j - 1]
-            j--
-        }
-        sorted_key[j] = key
+function expression_sort_strings(arr, count,    width, left, mid, right, i, j, k, tmp) {
+    if (count <= 1) {
+        return
     }
+    for (width = 1; width < count; width *= 2) {
+        for (left = 1; left <= count; left += 2 * width) {
+            mid = left + width - 1
+            if (mid >= count) {
+                break
+            }
+            right = left + 2 * width - 1
+            if (right > count) {
+                right = count
+            }
+            i = left
+            j = mid + 1
+            k = left
+            while (i <= mid && j <= right) {
+                if ((arr[j] "") < (arr[i] "")) {
+                    tmp[k++] = arr[j++]
+                } else {
+                    tmp[k++] = arr[i++]
+                }
+            }
+            while (i <= mid) {
+                tmp[k++] = arr[i++]
+            }
+            while (j <= right) {
+                tmp[k++] = arr[j++]
+            }
+            for (i = left; i <= right; i++) {
+                arr[i] = tmp[i]
+            }
+        }
+    }
+}
+
+function expression_sort_nodes(count, keys, idx,    i, resolved, rank, key_val, tmp, width, left, mid, right, a, b, k, ra, rb, less) {
+    for (i = 1; i <= count; i++) {
+        resolved = resolve_alias(keys[i])
+        rank[i] = expression_sort_rank(resolved)
+        if (rank[i] == 0) {
+            key_val[i] = 0
+        } else if (rank[i] == 1) {
+            key_val[i] = tolower(node_value[resolved])
+        } else if (rank[i] == 2) {
+            key_val[i] = expression_numeric(resolved)
+        } else if (rank[i] == 3) {
+            key_val[i] = node_value[resolved]
+        } else {
+            key_val[i] = expression_fingerprint(resolved)
+        }
+        idx[i] = i
+    }
+    if (count <= 1) {
+        return
+    }
+    for (width = 1; width < count; width *= 2) {
+        for (left = 1; left <= count; left += 2 * width) {
+            mid = left + width - 1
+            if (mid >= count) {
+                break
+            }
+            right = left + 2 * width - 1
+            if (right > count) {
+                right = count
+            }
+            a = left
+            b = mid + 1
+            k = left
+            while (a <= mid && b <= right) {
+                ra = rank[idx[a]]
+                rb = rank[idx[b]]
+                if (rb != ra) {
+                    less = rb < ra
+                } else if (ra == 0) {
+                    less = 0
+                } else if (ra == 2) {
+                    less = (key_val[idx[b]] + 0) < (key_val[idx[a]] + 0)
+                } else {
+                    less = (key_val[idx[b]] "") < (key_val[idx[a]] "")
+                }
+                if (less) {
+                    tmp[k++] = idx[b++]
+                } else {
+                    tmp[k++] = idx[a++]
+                }
+            }
+            while (a <= mid) {
+                tmp[k++] = idx[a++]
+            }
+            while (b <= right) {
+                tmp[k++] = idx[b++]
+            }
+            for (i = left; i <= right; i++) {
+                idx[i] = tmp[i]
+            }
+        }
+    }
+}
+
+function expression_sort_mapping(node, recursive,    result, collection, count, i, key, child, sorted_key) {
+    result = new_node("mapping", 0, "", "", "")
+    if (!(node in mapping_has_merge)) {
+        count = mapping_count[node]
+        for (i = 1; i <= count; i++) {
+            sorted_key[i] = mapping_key[node, i]
+        }
+    } else {
+        collection = mapping_key_set(node)
+        count = collection_count[collection]
+        for (i = 1; i <= count; i++) {
+            sorted_key[i] = collection_key[collection, i]
+        }
+    }
+    expression_sort_strings(sorted_key, count)
     for (i = 1; i <= count; i++) {
         key = sorted_key[i]
-        add_mapping(result, key, expression_clone_node(mapping_lookup(node, key)), 0, 0)
+        child = mapping_lookup(node, key)
+        add_mapping(result, key, recursive ? expression_sort_keys_clone(child, 1) : expression_clone_node(child), 0, 0)
     }
     return result
 }
 
-function expression_sort_keys_clone(node, recursive,    resolved, result, i, replacement) {
+function expression_sort_keys_clone(node, recursive,    resolved, result, i) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "mapping") {
-        result = expression_sort_mapping(resolved)
-        if (recursive) {
-            for (i = 1; i <= mapping_count[result]; i++) {
-                replacement = expression_sort_keys_clone(mapping_child[result, i], 1)
-                mapping_child[result, i] = replacement
-                node_parent[replacement] = result
-                node_parent_edge[replacement] = "key " mapping_key[result, i]
-            }
+        return expression_sort_mapping(resolved, recursive)
+    }
+    if (recursive && node_kind[resolved] == "sequence") {
+        result = expression_clone_shell(resolved)
+        for (i = 1; i <= sequence_count[resolved]; i++) {
+            add_sequence(result, expression_sort_keys_clone(sequence_child[resolved, i], 1), 0)
         }
         return result
     }
-    result = expression_clone_node(node)
-    if (recursive && node_kind[resolved] == "sequence") {
-        for (i = 1; i <= sequence_count[result]; i++) {
-            replacement = expression_sort_keys_clone(sequence_child[result, i], 1)
-            sequence_child[result, i] = replacement
-            node_parent[replacement] = result
-            node_parent_edge[replacement] = "index " (i - 1)
-        }
-    }
-    return result
+    return expression_clone_node(node)
 }
 
 function expression_predicate_matches(expression, node,    stream, result, i) {
@@ -300,7 +411,7 @@ function expression_pick_or_omit(node, choices, omit_mode,    result, selected, 
     return result
 }
 
-function expression_pivot(node,    result, first, mode, max_count, i, j, child, row, collection, key, seen) {
+function expression_pivot(node,    result, first, mode, max_count, i, j, child, row, collection, key, seen, existing) {
     if (node_kind[node] != "sequence") {
         fail("pivot requires a sequence")
     }
@@ -346,178 +457,16 @@ function expression_pivot(node,    result, first, mode, max_count, i, j, child, 
             }
         }
     }
-    collection = mapping_key_set(result)
-    for (j = 1; j <= collection_count[collection]; j++) {
-        key = collection_key[collection, j]
-        row = mapping_lookup(result, key)
+    for (j = 1; j <= mapping_count[result]; j++) {
+        key = mapping_key[result, j]
+        row = mapping_child[result, j]
         for (i = 1; i <= sequence_count[node]; i++) {
             child = resolve_alias(sequence_child[node, i])
-            add_sequence(row, mapping_lookup(child, key) ? expression_clone_node(mapping_lookup(child, key)) : expression_null(), 0)
+            existing = mapping_lookup(child, key)
+            add_sequence(row, existing ? expression_clone_node(existing) : expression_null(), 0)
         }
     }
     return result
-}
-
-function expression_parse_unary(    operand) {
-    if (expression_token_type == "not") {
-        expression_lex_next()
-        operand = expression_new("identity", 0, 0, "")
-        return expression_new("not", operand, 0, "")
-    }
-    if (expression_token_type == "arithmetic" && expression_token_value == "-") {
-        expression_lex_next()
-        operand = expression_parse_unary()
-        return expression_new("negate", operand, 0, "")
-    }
-    return expression_parse_primary()
-}
-
-function expression_parse_product(    left, operator, right) {
-    left = expression_parse_unary()
-    while (expression_token_type == "arithmetic" && (substr(expression_token_value, 1, 1) == "*" || expression_token_value == "/" || expression_token_value == "%")) {
-        operator = expression_token_value
-        expression_lex_next()
-        right = expression_parse_unary()
-        left = expression_new("arithmetic", left, right, operator)
-    }
-    return left
-}
-
-function expression_parse_sum(    left, operator, right) {
-    left = expression_parse_product()
-    while (expression_token_type == "arithmetic" && (expression_token_value == "+" || expression_token_value == "-")) {
-        operator = expression_token_value
-        expression_lex_next()
-        right = expression_parse_product()
-        left = expression_new("arithmetic", left, right, operator)
-    }
-    return left
-}
-
-function expression_parse_compare(    left, operator, right) {
-    left = expression_parse_sum()
-    while (expression_token_type == "compare") {
-        operator = expression_token_value
-        expression_lex_next()
-        right = expression_parse_sum()
-        left = expression_new("compare", left, right, operator)
-    }
-    return left
-}
-
-function expression_parse_and(    left, right) {
-    left = expression_parse_compare()
-    while (expression_token_type == "and") {
-        expression_lex_next()
-        right = expression_parse_compare()
-        left = expression_new("and", left, right, "")
-    }
-    return left
-}
-
-function expression_parse_or(    left, right) {
-    left = expression_parse_and()
-    while (expression_token_type == "or") {
-        expression_lex_next()
-        right = expression_parse_and()
-        left = expression_new("or", left, right, "")
-    }
-    return left
-}
-
-function expression_parse_alternative(    left, right) {
-    left = expression_parse_or()
-    while (expression_token_type == "alternative") {
-        expression_lex_next()
-        right = expression_parse_or()
-        left = expression_new("alternative", left, right, "")
-    }
-    return left
-}
-
-function expression_parse_assignment(    left, right, kind, operator, identity, arithmetic) {
-    left = expression_parse_alternative()
-    if (expression_token_type == "assign" || expression_token_type == "update" || expression_token_type == "compound") {
-        kind = expression_token_type
-        operator = expression_token_value
-        expression_lex_next()
-        right = expression_parse_assignment()
-        if (kind == "compound") {
-            identity = expression_new("identity", 0, 0, "")
-            arithmetic = expression_new("arithmetic", identity, right, substr(operator, 1, 1))
-            return expression_new("update", left, arithmetic, "")
-        }
-        return expression_new(kind, left, right, "")
-    }
-    return left
-}
-
-function expression_parse_pipe(    left, right, variable, initial, update, reduction) {
-    left = expression_parse_assignment()
-    if (expression_token_type == "ref") {
-        expression_lex_next()
-        if (expression_token_type != "variable") fail("ref requires a variable")
-        variable = expression_token_value
-        expression_lex_next()
-        expression_expect("pipe")
-        right = expression_parse_pipe()
-        return expression_new("bind", left, right, variable)
-    }
-    if (expression_token_type == "as") {
-        expression_lex_next()
-        if (expression_token_type != "variable") {
-            fail("as requires a variable")
-        }
-        variable = expression_token_value
-        expression_lex_next()
-        if (expression_token_type == "identifier" && tolower(expression_token_value) == "ireduce") {
-            expression_lex_next()
-            expression_expect("left_parenthesis")
-            initial = expression_parse_pipe()
-            expression_expect("semicolon")
-            update = expression_parse_pipe()
-            expression_expect("right_parenthesis")
-            reduction = expression_new("reduce", left, initial, variable)
-            expression_child[reduction, 1] = update
-            if (expression_token_type == "pipe") {
-                expression_lex_next()
-                right = expression_parse_pipe()
-                return expression_new("pipe", reduction, right, "")
-            }
-            return reduction
-        }
-        expression_expect("pipe")
-        right = expression_parse_pipe()
-        return expression_new("bind", left, right, variable)
-    }
-    if (expression_token_type == "pipe") {
-        expression_lex_next()
-        right = expression_parse_pipe()
-        return expression_new("pipe", left, right, "")
-    }
-    return left
-}
-
-function expression_parse_stream(    left, right) {
-    left = expression_parse_pipe()
-    while (expression_token_type == "comma") {
-        expression_lex_next()
-        right = expression_parse_pipe()
-        left = expression_new("comma", left, right, "")
-    }
-    return left
-}
-
-function expression_parse(source,    expression) {
-    expression_source = source
-    expression_position = 1
-    expression_count = 0
-    expression_lex_next()
-    expression = expression_parse_stream()
-    if (expression_token_type != "end") {
-        fail("unexpected token after expression: " expression_token_name(expression_token_type))
-    }
-    return expression
 }
 
 function collect_keys_from_source(source, collection,    resolved, i) {
@@ -531,14 +480,33 @@ function collect_keys_from_source(source, collection,    resolved, i) {
     }
 }
 
-function mapping_key_set(node,    collection) {
+function mapping_key_set(node,    resolved, collection, i) {
+    resolved = resolve_alias(node)
     collection = ++collection_serial
-    collect_mapping_keys(node, collection)
+    if (!(resolved in mapping_has_merge)) {
+        for (i = 1; i <= mapping_count[resolved]; i++) {
+            collection_key[collection, i] = mapping_key[resolved, i]
+        }
+        collection_count[collection] = mapping_count[resolved] + 0
+        return collection
+    }
+    collect_mapping_keys(resolved, collection)
     return collection
 }
 
 function collect_mapping_keys(mapping, collection,    stack_key, seen_key, i, key) {
     mapping = resolve_alias(mapping)
+    if (!(mapping in mapping_has_merge)) {
+        for (i = 1; i <= mapping_count[mapping]; i++) {
+            key = mapping_key[mapping, i]
+            seen_key = collection SUBSEP key
+            if (!(seen_key in collection_seen)) {
+                collection_seen[seen_key] = 1
+                collection_key[collection, ++collection_count[collection]] = key
+            }
+        }
+        return
+    }
     stack_key = collection SUBSEP mapping
     if (stack_key in collection_stack) {
         fail("recursive merge while collecting mapping keys")
@@ -546,12 +514,12 @@ function collect_mapping_keys(mapping, collection,    stack_key, seen_key, i, ke
     collection_stack[stack_key] = 1
 
     for (i = 1; i <= mapping_count[mapping]; i++) {
-        if (mapping_merge[mapping, i]) {
+        if ((mapping SUBSEP i) in mapping_merge) {
             collect_keys_from_source(mapping_child[mapping, i], collection)
         }
     }
     for (i = 1; i <= mapping_count[mapping]; i++) {
-        if (!mapping_merge[mapping, i]) {
+        if (!((mapping SUBSEP i) in mapping_merge)) {
             key = mapping_key[mapping, i]
             seen_key = collection SUBSEP key
             if (!(seen_key in collection_seen)) {
@@ -697,6 +665,10 @@ function expression_compare(left, right, operator,    left_node, right_node, lef
 }
 
 function expression_mapping_length(node,    collection) {
+    node = resolve_alias(node)
+    if (!(node in mapping_has_merge)) {
+        return mapping_count[node] + 0
+    }
     collection = mapping_key_set(node)
     return collection_count[collection]
 }
@@ -735,8 +707,7 @@ function expression_type_name(node,    resolved) {
     return "!!" node_type[resolved]
 }
 
-function expression_clone_node(source,    resolved, clone, i, collection, key, child) {
-    resolved = resolve_alias(source)
+function expression_clone_shell(resolved,    clone) {
     clone = new_node(node_kind[resolved], 0, node_value[resolved], node_type[resolved], node_tag[resolved])
     node_origin[clone] = (resolved in node_origin) ? node_origin[resolved] : resolved
     if (resolved in node_style) {
@@ -750,14 +721,9 @@ function expression_clone_node(source,    resolved, clone, i, collection, key, c
     if (resolved in node_key_head_comment) node_key_head_comment[clone] = node_key_head_comment[resolved]
     if (resolved in node_key_foot_comment) node_key_foot_comment[clone] = node_key_foot_comment[resolved]
     if (resolved in node_key_line_comment) node_key_line_comment[clone] = node_key_line_comment[resolved]
-    if (node_line_comment_modified[resolved]) {
+    if (resolved in node_line_comment_modified) {
         node_line_comment_modified[clone] = 1
     }
-    if (node_head_comment_modified[resolved]) node_head_comment_modified[clone] = 1
-    if (node_foot_comment_modified[resolved]) node_foot_comment_modified[clone] = 1
-    if (node_key_head_comment_modified[resolved]) node_key_head_comment_modified[clone] = 1
-    if (node_key_foot_comment_modified[resolved]) node_key_foot_comment_modified[clone] = 1
-    if (node_key_line_comment_modified[resolved]) node_key_line_comment_modified[clone] = 1
     delete node_document[clone]
     delete node_file_index[clone]
     delete node_filename[clone]
@@ -770,30 +736,45 @@ function expression_clone_node(source,    resolved, clone, i, collection, key, c
     if (resolved in node_filename) {
         node_filename[clone] = node_filename[resolved]
     }
+    return clone
+}
+
+function expression_clone_node(source,    resolved, clone, i, collection, key, child) {
+    resolved = resolve_alias(source)
+    clone = expression_clone_shell(resolved)
     if (node_kind[resolved] == "sequence") {
         for (i = 1; i <= sequence_count[resolved]; i++) {
             add_sequence(clone, expression_clone_node(sequence_child[resolved, i]), 0)
         }
     } else if (node_kind[resolved] == "mapping") {
-        collection = mapping_key_set(resolved)
-        for (i = 1; i <= collection_count[collection]; i++) {
-            key = collection_key[collection, i]
-            child = mapping_lookup(resolved, key)
-            add_mapping(clone, key, expression_clone_node(child), 0, 0)
+        if (!(resolved in mapping_has_merge)) {
+            for (i = 1; i <= mapping_count[resolved]; i++) {
+                add_mapping(clone, mapping_key[resolved, i], expression_clone_node(mapping_child[resolved, i]), 0, 0)
+            }
+        } else {
+            collection = mapping_key_set(resolved)
+            for (i = 1; i <= collection_count[collection]; i++) {
+                key = collection_key[collection, i]
+                child = mapping_lookup(resolved, key)
+                add_mapping(clone, key, expression_clone_node(child), 0, 0)
+            }
         }
     }
     return clone
 }
 
-function expression_clear_node(node,    i, key) {
+function expression_clear_node(node,    i, key, has_merge) {
     if (node_kind[node] == "mapping") {
+        has_merge = (node in mapping_has_merge)
         for (i = 1; i <= mapping_count[node]; i++) {
             key = mapping_key[node, i]
             delete mapping_seen[node SUBSEP key]
+            delete mapping_direct[node SUBSEP key]
             delete mapping_key[node, i]
             delete mapping_child[node, i]
-            delete mapping_merge[node, i]
+            if (has_merge) delete mapping_merge[node, i]
         }
+        if (has_merge) delete mapping_has_merge[node]
         mapping_count[node] = 0
     } else if (node_kind[node] == "sequence") {
         for (i = 1; i <= sequence_count[node]; i++) {
@@ -849,7 +830,8 @@ function expression_node_state_equal(left, right,    i) {
             return 0
         }
         for (i = 1; i <= mapping_count[left]; i++) {
-            if (mapping_key[left, i] != mapping_key[right, i] || mapping_merge[left, i] != mapping_merge[right, i] ||
+            if (mapping_key[left, i] != mapping_key[right, i] ||
+                (((left SUBSEP i) in mapping_merge) != ((right SUBSEP i) in mapping_merge)) ||
                 !expression_node_state_equal(mapping_child[left, i], mapping_child[right, i])) {
                 return 0
             }
@@ -858,7 +840,7 @@ function expression_node_state_equal(left, right,    i) {
     return 1
 }
 
-function expression_replace_node(target, source,    clone, has_parent, saved_parent, has_edge, saved_edge, has_line, saved_line, has_document, saved_document, i, key, child) {
+function expression_replace_node(target, source, already_cloned,    clone, has_parent, saved_parent, has_edge, saved_edge, has_line, saved_line, has_document, saved_document, i, key, child, clone_has_merge) {
     expression_last_replace_changed = 0
     if (resolve_alias(target) == resolve_alias(source) && !(target in expression_missing_parent)) {
         return target
@@ -866,7 +848,7 @@ function expression_replace_node(target, source,    clone, has_parent, saved_par
     if (!(target in expression_missing_parent) && expression_node_state_equal(target, resolve_alias(source))) {
         return target
     }
-    clone = expression_clone_node(source)
+    clone = already_cloned ? source : expression_clone_node(source)
     presentation_track_replace(target, clone)
     has_parent = target in node_parent
     if (has_parent) saved_parent = node_parent[target]
@@ -891,10 +873,11 @@ function expression_replace_node(target, source,    clone, has_parent, saved_par
             add_sequence(target, child, 0)
         }
     } else if (node_kind[clone] == "mapping") {
+        clone_has_merge = (clone in mapping_has_merge)
         for (i = 1; i <= mapping_count[clone]; i++) {
             key = mapping_key[clone, i]
             child = mapping_child[clone, i]
-            add_mapping(target, key, child, 0, mapping_merge[clone, i])
+            add_mapping(target, key, child, 0, clone_has_merge && ((clone SUBSEP i) in mapping_merge))
         }
     }
     expression_attach_missing(target)
@@ -902,7 +885,7 @@ function expression_replace_node(target, source,    clone, has_parent, saved_par
     return target
 }
 
-function expression_delete_node(target,    parent, i, j, key, child) {
+function expression_delete_node(target,    parent, i, j, key, child, has_merge, still_has_merge) {
     expression_last_delete_changed = 0
     if (target in expression_missing_parent && !expression_placeholder_attached[target]) {
         return
@@ -921,27 +904,41 @@ function expression_delete_node(target,    parent, i, j, key, child) {
         return
     }
     if (node_kind[parent] == "mapping") {
+        has_merge = (parent in mapping_has_merge)
         for (i = 1; i <= mapping_count[parent]; i++) {
             if (mapping_child[parent, i] != target) {
                 continue
             }
             key = mapping_key[parent, i]
             delete mapping_seen[parent SUBSEP key]
+            delete mapping_direct[parent SUBSEP key]
             for (j = i; j < mapping_count[parent]; j++) {
                 mapping_key[parent, j] = mapping_key[parent, j + 1]
                 mapping_child[parent, j] = mapping_child[parent, j + 1]
-                if (mapping_merge[parent, j + 1]) {
-                    mapping_merge[parent, j] = 1
-                } else {
-                    delete mapping_merge[parent, j]
+                if (has_merge) {
+                    if ((parent SUBSEP (j + 1)) in mapping_merge) {
+                        mapping_merge[parent, j] = 1
+                    } else {
+                        delete mapping_merge[parent, j]
+                    }
                 }
                 child = mapping_child[parent, j]
                 node_parent_edge[child] = "key " mapping_key[parent, j]
             }
             delete mapping_key[parent, mapping_count[parent]]
             delete mapping_child[parent, mapping_count[parent]]
-            delete mapping_merge[parent, mapping_count[parent]]
+            if (has_merge) delete mapping_merge[parent, mapping_count[parent]]
             mapping_count[parent]--
+            if (has_merge) {
+                still_has_merge = 0
+                for (j = 1; j <= mapping_count[parent]; j++) {
+                    if ((parent SUBSEP j) in mapping_merge) {
+                        still_has_merge = 1
+                        break
+                    }
+                }
+                if (!still_has_merge) delete mapping_has_merge[parent]
+            }
             expression_last_delete_changed = 1
             return
         }
@@ -1071,17 +1068,9 @@ function expression_normalize_tag(value) {
     fail("tag must be empty, a YAML tag such as !!str, or an absolute tag URI")
 }
 
-function expression_node_document(node,    current, document) {
-    current = node
-    while (current in node_parent) {
-        current = node_parent[current]
-    }
-    for (document = 0; document <= document_index; document++) {
-        if ((document in document_root) && document_root[document] == current) {
-            return document
-        }
-    }
-    return -1
+function expression_node_document(node,    current) {
+    current = expression_root(node)
+    return (current in root_document) ? root_document[current] : -1
 }
 
 function expression_anchor_references(node,    candidate, count) {
@@ -1187,13 +1176,10 @@ function expression_set_node_property(node, property, value_node,    resolved, v
         if (value == old_value) return
         if (property == "line_comment") {
             node_key_line_comment[node] = value
-            node_key_line_comment_modified[node] = 1
         } else if (property == "head_comment") {
             node_key_head_comment[node] = value
-            node_key_head_comment_modified[node] = 1
         } else {
             node_key_foot_comment[node] = value
-            node_key_foot_comment_modified[node] = 1
         }
         if (inplace_mode && !presentation_track_comment(node, property, 1, value)) presentation_possible = 0
         expression_last_property_changed = 1
@@ -1238,10 +1224,8 @@ function expression_set_node_property(node, property, value_node,    resolved, v
         node_line_comment_modified[node] = 1
     } else if (property == "head_comment") {
         node_head_comment[node] = value
-        node_head_comment_modified[node] = 1
     } else if (property == "foot_comment") {
         node_foot_comment[node] = value
-        node_foot_comment_modified[node] = 1
     } else if (property == "tag") {
         if (node_kind[node] == "alias") {
             fail("tag cannot be set on an alias")
@@ -1291,10 +1275,16 @@ function expression_collect_recursive(node, stream, seen,    resolved, i, collec
             expression_collect_recursive(sequence_child[resolved, i], stream, seen)
         }
     } else if (node_kind[resolved] == "mapping") {
-        collection = mapping_key_set(resolved)
-        for (i = 1; i <= collection_count[collection]; i++) {
-            key = collection_key[collection, i]
-            expression_collect_recursive(mapping_lookup(resolved, key), stream, seen)
+        if (!(resolved in mapping_has_merge)) {
+            for (i = 1; i <= mapping_count[resolved]; i++) {
+                expression_collect_recursive(mapping_child[resolved, i], stream, seen)
+            }
+        } else {
+            collection = mapping_key_set(resolved)
+            for (i = 1; i <= collection_count[collection]; i++) {
+                key = collection_key[collection, i]
+                expression_collect_recursive(mapping_lookup(resolved, key), stream, seen)
+            }
         }
     }
 }
@@ -1307,7 +1297,7 @@ function expression_arithmetic_number(value, value_type,    rendered) {
     return expression_scalar(rendered, value_type)
 }
 
-function expression_deep_merge(left, right, flags,    left_node, right_node, result, collection, i, key, child, existing, merged, only_existing, only_new, append_arrays, deep_arrays) {
+function expression_deep_merge(left, right, flags,    left_node, right_node, result, collection, i, key, child, existing, merged, only_existing, only_new, append_arrays, deep_arrays, merge_free, count) {
     left_node = resolve_alias(left)
     right_node = resolve_alias(right)
     only_existing = index(flags, "?") > 0
@@ -1336,7 +1326,7 @@ function expression_deep_merge(left, right, flags,    left_node, right_node, res
                         continue
                     }
                     merged = expression_deep_merge(existing, child, flags)
-                    expression_replace_node(existing, merged)
+                    expression_replace_node(existing, merged, 1)
                 } else if (!only_existing) {
                     add_sequence(result, expression_clone_node(child), 0)
                 }
@@ -1349,10 +1339,16 @@ function expression_deep_merge(left, right, flags,    left_node, right_node, res
         return only_new ? expression_clone_node(left_node) : expression_clone_node(right_node)
     }
     result = expression_clone_node(left_node)
-    collection = mapping_key_set(right_node)
-    for (i = 1; i <= collection_count[collection]; i++) {
-        key = collection_key[collection, i]
-        child = mapping_lookup(right_node, key)
+    merge_free = !(right_node in mapping_has_merge)
+    if (merge_free) {
+        count = mapping_count[right_node]
+    } else {
+        collection = mapping_key_set(right_node)
+        count = collection_count[collection]
+    }
+    for (i = 1; i <= count; i++) {
+        key = merge_free ? mapping_key[right_node, i] : collection_key[collection, i]
+        child = merge_free ? mapping_child[right_node, i] : mapping_lookup(right_node, key)
         existing = mapping_lookup(result, key)
         if (!existing) {
             if (!only_existing) {
@@ -1360,11 +1356,11 @@ function expression_deep_merge(left, right, flags,    left_node, right_node, res
             }
         } else if (node_kind[resolve_alias(existing)] == "mapping" && node_kind[resolve_alias(child)] == "mapping") {
             merged = expression_deep_merge(existing, child, flags)
-            expression_replace_node(existing, merged)
+            expression_replace_node(existing, merged, 1)
         } else if (node_kind[resolve_alias(existing)] == "sequence" && node_kind[resolve_alias(child)] == "sequence" &&
             (deep_arrays || (append_arrays && !only_new))) {
             merged = expression_deep_merge(existing, child, flags)
-            expression_replace_node(existing, merged)
+            expression_replace_node(existing, merged, 1)
         } else if (only_new) {
             continue
         } else {
@@ -1374,7 +1370,7 @@ function expression_deep_merge(left, right, flags,    left_node, right_node, res
     return result
 }
 
-function expression_arithmetic(left, right, operator,    left_node, right_node, left_type, right_type, result_type, value, result, i, collection, key, child) {
+function expression_arithmetic(left, right, operator,    left_node, right_node, left_type, right_type, result_type, value, result, i, collection, key, child, existing, merge_free, count) {
     left_node = resolve_alias(left)
     right_node = resolve_alias(right)
     left_type = node_type[left_node]
@@ -1422,12 +1418,19 @@ function expression_arithmetic(left, right, operator,    left_node, right_node, 
     }
     if (operator == "+" && node_kind[left_node] == "mapping" && node_kind[right_node] == "mapping") {
         result = expression_clone_node(left_node)
-        collection = mapping_key_set(right_node)
-        for (i = 1; i <= collection_count[collection]; i++) {
-            key = collection_key[collection, i]
-            child = mapping_lookup(right_node, key)
-            if (mapping_lookup(result, key)) {
-                expression_replace_node(mapping_lookup(result, key), child)
+        merge_free = !(right_node in mapping_has_merge)
+        if (merge_free) {
+            count = mapping_count[right_node]
+        } else {
+            collection = mapping_key_set(right_node)
+            count = collection_count[collection]
+        }
+        for (i = 1; i <= count; i++) {
+            key = merge_free ? mapping_key[right_node, i] : collection_key[collection, i]
+            child = merge_free ? mapping_child[right_node, i] : mapping_lookup(right_node, key)
+            existing = mapping_lookup(result, key)
+            if (existing) {
+                expression_replace_node(existing, child)
             } else {
                 add_mapping(result, key, expression_clone_node(child), 0, 0)
             }
@@ -1442,7 +1445,7 @@ function expression_arithmetic(left, right, operator,    left_node, right_node, 
     fail("operator " operator " does not support " expression_type_name(left_node) " and " expression_type_name(right_node))
 }
 
-function expression_fingerprint(node,    resolved, result, i, j, count, collection, key, child, value, type_name, sorted_key, num_text) {
+function expression_fingerprint(node,    resolved, result, i, count, collection, key, child, value, type_name, sorted_key, num_text) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "scalar") {
         type_name = node_type[resolved]
@@ -1476,17 +1479,19 @@ function expression_fingerprint(node,    resolved, result, i, j, count, collecti
         }
         return result
     }
-    collection = mapping_key_set(resolved)
-    count = collection_count[collection]
-    for (i = 1; i <= count; i++) {
-        key = collection_key[collection, i]
-        j = i
-        while (j > 1 && key < sorted_key[j - 1]) {
-            sorted_key[j] = sorted_key[j - 1]
-            j--
+    if (!(resolved in mapping_has_merge)) {
+        count = mapping_count[resolved]
+        for (i = 1; i <= count; i++) {
+            sorted_key[i] = mapping_key[resolved, i]
         }
-        sorted_key[j] = key
+    } else {
+        collection = mapping_key_set(resolved)
+        count = collection_count[collection]
+        for (i = 1; i <= count; i++) {
+            sorted_key[i] = collection_key[collection, i]
+        }
     }
+    expression_sort_strings(sorted_key, count)
     result = "m" count ":"
     for (i = 1; i <= count; i++) {
         key = sorted_key[i]
@@ -1563,191 +1568,18 @@ function expression_string_value(node,    resolved) {
     return node_value[resolved]
 }
 
-function expression_json_text(node,    resolved, stack_key, result, i, collection, key) {
-    resolved = resolve_alias(node)
-    if (node_kind[resolved] == "scalar") {
-        return json_scalar_text(resolved)
-    }
-    stack_key = resolved
-    if (stack_key in json_stack) {
-        fail("cyclic graph cannot be emitted as JSON")
-    }
-    json_stack[stack_key] = 1
-    if (node_kind[resolved] == "sequence") {
-        result = "["
-        for (i = 1; i <= sequence_count[resolved]; i++) {
-            if (i > 1) {
-                result = result ","
-            }
-            result = result expression_json_text(sequence_child[resolved, i])
-        }
-        delete json_stack[stack_key]
-        return result "]"
-    }
-    collection = mapping_key_set(resolved)
-    result = "{"
-    for (i = 1; i <= collection_count[collection]; i++) {
-        key = collection_key[collection, i]
-        if (i > 1) {
-            result = result ","
-        }
-        result = result json_quote(key) ":" expression_json_text(mapping_lookup(resolved, key))
-    }
-    delete json_stack[stack_key]
-    return result "}"
-}
-
-function expression_json_pretty_text(node, step, level,    resolved, stack_key, result, i, collection, key, child_indent, prefix) {
-    if (step <= 0) return expression_json_text(node)
-    resolved = resolve_alias(node)
-    if (node_kind[resolved] == "scalar") return json_scalar_text(resolved)
-    stack_key = resolved
-    if (stack_key in json_stack) {
-        fail("cyclic graph cannot be emitted as JSON")
-    }
-    json_stack[stack_key] = 1
-    child_indent = yaml_spaces((level + 1) * step)
-    prefix = yaml_spaces(level * step)
-    if (node_kind[resolved] == "sequence") {
-        if (!sequence_count[resolved]) {
-            delete json_stack[stack_key]
-            return "[]"
-        }
-        result = "[\n"
-        for (i = 1; i <= sequence_count[resolved]; i++) {
-            if (i > 1) result = result ",\n"
-            result = result child_indent expression_json_pretty_text(sequence_child[resolved, i], step, level + 1)
-        }
-        delete json_stack[stack_key]
-        return result "\n" prefix "]"
-    }
-    collection = mapping_key_set(resolved)
-    if (!collection_count[collection]) {
-        delete json_stack[stack_key]
-        return "{}"
-    }
-    result = "{\n"
-    for (i = 1; i <= collection_count[collection]; i++) {
-        key = collection_key[collection, i]
-        if (i > 1) result = result ",\n"
-        result = result child_indent json_quote(key) ": " expression_json_pretty_text(mapping_lookup(resolved, key), step, level + 1)
-    }
-    delete json_stack[stack_key]
-    return result "\n" prefix "}"
-}
-
-function expression_yaml_scalar_text(node,    resolved, value) {
-    if (node_kind[node] == "alias") {
-        return "*" node_value[node]
-    }
-    resolved = resolve_alias(node)
-    value = node_value[resolved]
-    if (node_type[resolved] == "null" && value == "") {
-        return "null"
-    }
-    if (node_type[resolved] != "string" || presentation_plain_safe(value)) {
-        return value
-    }
-    return json_quote(value)
-}
-
-function expression_yaml_inline_text(node,    resolved) {
-    if (node_kind[node] == "alias" || node_kind[resolve_alias(node)] == "scalar") {
-        return expression_yaml_scalar_text(node)
-    }
-    resolved = resolve_alias(node)
-    if ((node_kind[resolved] == "mapping" && !mapping_count[resolved]) ||
-        (node_kind[resolved] == "sequence" && !sequence_count[resolved])) {
-        return node_kind[resolved] == "mapping" ? "{}" : "[]"
-    }
-    if (node_style[resolved] == "flow") {
-        return expression_yaml_flow_text(resolved)
-    }
-    return ""
-}
-
-function expression_yaml_flow_text(node,    resolved, result, i, key) {
-    resolved = resolve_alias(node)
-    if (node_kind[resolved] == "scalar" || node_kind[node] == "alias") {
-        return expression_yaml_scalar_text(node)
-    }
-    result = node_kind[resolved] == "sequence" ? "[" : "{"
-    if (node_kind[resolved] == "sequence") {
-        for (i = 1; i <= sequence_count[resolved]; i++) {
-            if (i > 1) result = result ", "
-            result = result expression_yaml_flow_text(sequence_child[resolved, i])
-        }
-        return result "]"
-    }
-    for (i = 1; i <= mapping_count[resolved]; i++) {
-        if (i > 1) result = result ", "
-        key = mapping_key[resolved, i]
-        key = mapping_merge[resolved, i] ? "<<" : (presentation_plain_safe(key) ? key : json_quote(key))
-        result = result key ": " expression_yaml_flow_text(mapping_child[resolved, i])
-    }
-    return result "}"
-}
-
-function expression_yaml_text(node, indent, step,    resolved, result, i, key, child, inline, prefix) {
-    if (step == "") step = yaml_indent
-    if (node_kind[node] == "alias") {
-        return expression_yaml_scalar_text(node)
-    }
-    resolved = resolve_alias(node)
-    if (node_kind[resolved] == "scalar") {
-        return expression_yaml_scalar_text(resolved)
-    }
-    if (node_style[resolved] == "flow") {
-        return expression_yaml_flow_text(resolved)
-    }
-    prefix = yaml_spaces(indent)
-    result = ""
-    if (node_kind[resolved] == "sequence") {
-        if (!sequence_count[resolved]) {
-            return "[]"
-        }
-        for (i = 1; i <= sequence_count[resolved]; i++) {
-            child = sequence_child[resolved, i]
-            inline = expression_yaml_inline_text(child)
-            if (result != "") result = result "\n"
-            if (inline != "") {
-                result = result prefix "- " inline
-            } else {
-                result = result prefix "-\n" expression_yaml_text(child, indent + step, step)
-            }
-        }
-        return result
-    }
-    if (!mapping_count[resolved]) {
-        return "{}"
-    }
-    for (i = 1; i <= mapping_count[resolved]; i++) {
-        key = mapping_key[resolved, i]
-        child = mapping_child[resolved, i]
-        inline = expression_yaml_inline_text(child)
-        if (result != "") result = result "\n"
-        key = mapping_merge[resolved, i] ? "<<" : (presentation_plain_safe(key) ? key : json_quote(key))
-        if (inline != "") {
-            result = result prefix key ": " inline
-        } else {
-            result = result prefix key ":\n" expression_yaml_text(child, indent + step, step)
-        }
-    }
-    return result
-}
-
 function expression_to_string(node,    resolved) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "scalar") {
         return node_type[resolved] == "null" && node_value[resolved] == "" ? "null" : node_value[resolved]
     }
-    return expression_yaml_text(node, 0)
+    return yaml_node_text(node, 0, yaml_indent)
 }
 
 function expression_interpolation_text(node,    resolved) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] != "scalar") {
-        return expression_json_text(resolved)
+        return json_compact_text(resolved)
     }
     if (node_type[resolved] == "null") {
         return "null"
@@ -1755,18 +1587,34 @@ function expression_interpolation_text(node,    resolved) {
     return node_value[resolved]
 }
 
-function expression_split_string(value, delimiter, result,    position, found) {
+function expression_split_string(value, delimiter, result,    position, count, parts, re, i, char) {
     if (delimiter == "") {
         for (position = 1; position <= length(value); position++) {
             add_sequence(result, expression_scalar(substr(value, position, 1), "string"), 0)
         }
         return
     }
-    while ((found = index(value, delimiter))) {
-        add_sequence(result, expression_scalar(substr(value, 1, found - 1), "string"), 0)
-        value = substr(value, found + length(delimiter))
+    if (value == "") {
+        add_sequence(result, expression_scalar("", "string"), 0)
+        return
     }
-    add_sequence(result, expression_scalar(value, "string"), 0)
+    re = ""
+    for (i = 1; i <= length(delimiter); i++) {
+        char = substr(delimiter, i, 1)
+        if (char == " ") {
+            re = re "[ ]"
+        } else if (char == "\\") {
+            re = re "\\\\"
+        } else if (index("^$.[]|()*+?{}", char)) {
+            re = re "\\" char
+        } else {
+            re = re char
+        }
+    }
+    count = split(value, parts, re)
+    for (i = 1; i <= count; i++) {
+        add_sequence(result, expression_scalar(parts[i], "string"), 0)
+    }
 }
 
 function expression_regex_replace_all(value, pattern, replacement,    tag, open_marker, close_marker, copy, result, pos, end, open_len, close_len, prefix, matched, previous_nonempty) {
@@ -2086,12 +1934,12 @@ function expression_evaluate_utility(kind, expression, input,    output, i, j, n
         single = expression_stream_single(node)
         if (kind == "to_json") {
             step = expression_value[expression] == "compact" ? 0 : expression_utility_indent(expression, single, 2, 1)
-            value = expression_json_pretty_text(node, step, 0)
+            value = json_pretty_text(node, step, 0)
             if (step > 0) value = value "\n"
             result_node = expression_scalar(value, "string")
         } else if (kind == "to_yaml") {
             step = expression_utility_indent(expression, single, 2, 0)
-            result_node = expression_scalar(expression_yaml_text(node, 0, step) "\n", "string")
+            result_node = expression_scalar(yaml_node_text(node, 0, step) "\n", "string")
         } else if (kind == "from_json" || kind == "from_yaml") {
             value = expression_string_value(node)
             result_node = kind == "from_json" ? codec_json_decode(value) : codec_yaml_decode(value)

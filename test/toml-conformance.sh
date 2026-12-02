@@ -9,7 +9,7 @@ NO_COLOR=1 go run "$runner" test -toml 1.0 -decoder "$decoder" \
     -run 'valid/*' -run 'valid/*/*'
 
 cases=$(mktemp -d "${TMPDIR:-/tmp}/ysh-toml-encoder.XXXXXX")
-trap 'rm -r "$cases"' 0 1 2 3 15
+trap 'rm -rf "$cases"' 0 1 2 3 15
 go run "$runner" copy -toml 1.0 "$cases" >/dev/null
 find "$cases/valid" -type f -name '*.json' | sort > "$cases/encoder-cases"
 encoder_passed=0
