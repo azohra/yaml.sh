@@ -26,9 +26,20 @@ function leading_horizontal_width(value,    copy) {
     return length(copy)
 }
 
+function trailing_backslash_count(value, position,    count) {
+    count = 0
+    while (position > 0 && substr(value, position, 1) == "\\") {
+        count++
+        position--
+    }
+    return count
+}
+
 function trim_quoted_right(value, double_quoted) {
     if (double_quoted && match(value, /\\[ \t]+$/)) {
-        return substr(value, 1, RSTART + 1)
+        if (trailing_backslash_count(value, RSTART) % 2 == 1) {
+            return substr(value, 1, RSTART + 1)
+        }
     }
     return trim_right_horizontal(value)
 }

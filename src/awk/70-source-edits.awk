@@ -1,7 +1,3 @@
-function node_parent_of(node) {
-    return (node in node_parent) ? node_parent[node] : 0
-}
-
 function presentation_comment_position(value,    i, char, previous, quote, escaped, braces, brackets) {
     if (!index(value, "#")) {
         return 0
@@ -18,6 +14,8 @@ function presentation_comment_position(value,    i, char, previous, quote, escap
                 escaped = 0
             } else if (quote == "\"" && char == "\\") {
                 escaped = 1
+            } else if (quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
+                i++
             } else if (char == quote) {
                 quote = ""
             }
@@ -27,11 +25,11 @@ function presentation_comment_position(value,    i, char, previous, quote, escap
             quote = char
         } else if (char == "{") {
             braces++
-        } else if (char == "}") {
+        } else if (char == "}" && braces > 0) {
             braces--
         } else if (char == "[") {
             brackets++
-        } else if (char == "]") {
+        } else if (char == "]" && brackets > 0) {
             brackets--
         } else if (char == "#" && braces == 0 && brackets == 0 && (i == 1 || previous ~ /[[:space:]]/)) {
             return i
@@ -40,7 +38,7 @@ function presentation_comment_position(value,    i, char, previous, quote, escap
     return 0
 }
 
-function presentation_plain_safe(value,    lowered, i) {
+function presentation_plain_safe(value,    lowered, i, char, byte) {
     lowered = tolower(value)
     if (value == "" || value ~ /^[[:space:]]/ || value ~ /[[:space:]]$/) {
         return 0
@@ -48,11 +46,23 @@ function presentation_plain_safe(value,    lowered, i) {
     if (value ~ /^["'%]/ || value == "-" || value == "?" || value ~ /^[-?][[:space:]]/) {
         return 0
     }
-    if (value == "<<") {
+    if (value == "<<" || value == "---" || value == "..." || value ~ /^(---|\.\.\.)[[:space:]]/) {
+        return 0
+    }
+    if (index(value, "\n") || index(value, "\r")) {
         return 0
     }
     for (i = 1; i <= length(value); i++) {
-        if (index(":#[]{},&*!|>@`", substr(value, i, 1))) {
+        char = substr(value, i, 1)
+        if (index(":#[]{},&*!|>@`", char)) {
+            return 0
+        }
+        if (char in codec_byte_value) {
+            byte = codec_byte_value[char]
+            if (byte < 32 || byte == 127) {
+                return 0
+            }
+        } else if (char == sprintf("%c", 0)) {
             return 0
         }
     }
@@ -93,7 +103,7 @@ function presentation_scalar_text(node, original,    quote, value, properties, r
         rendered = quote value quote
     } else if (node_style[node] == "double") {
         rendered = json_quote(value)
-    } else if (node_style[node] == "plain") {
+    } else if (node_style[node] == "plain" && presentation_plain_safe(value)) {
         rendered = value
     } else if (substr(original, 1, 1) == quote && substr(original, length(original), 1) == quote) {
         gsub(quote, quote quote, value)
@@ -126,8 +136,46 @@ function presentation_attached_start(child, lower_bound,    line, raw, indent) {
     return line
 }
 
-function presentation_has_flow_collection(value) {
-    return (index(value, "[") && index(value, "]")) || (index(value, "{") && index(value, "}"))
+function presentation_has_flow_collection(value,    i, char, previous, quote, escaped, has_lbracket, has_rbracket, has_lbrace, has_rbrace) {
+    if (!index(value, "[") && !index(value, "{")) {
+        return 0
+    }
+    quote = ""
+    escaped = 0
+    has_lbracket = 0
+    has_rbracket = 0
+    has_lbrace = 0
+    has_rbrace = 0
+    for (i = 1; i <= length(value); i++) {
+        char = substr(value, i, 1)
+        previous = i > 1 ? substr(value, i - 1, 1) : ""
+        if (quote != "") {
+            if (escaped) {
+                escaped = 0
+            } else if (quote == "\"" && char == "\\") {
+                escaped = 1
+            } else if (quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
+                i++
+            } else if (char == quote) {
+                quote = ""
+            }
+            continue
+        }
+        if ((char == "\"" || char == SQ) && (i == 1 || previous ~ /[[:space:]:,\[{]/)) {
+            quote = char
+        } else if (char == "#" && (i == 1 || previous ~ /[[:space:]]/)) {
+            break
+        } else if (char == "[") {
+            has_lbracket = 1
+        } else if (char == "]") {
+            has_rbracket = 1
+        } else if (char == "{") {
+            has_lbrace = 1
+        } else if (char == "}") {
+            has_rbrace = 1
+        }
+    }
+    return (has_lbracket && has_rbracket) || (has_lbrace && has_rbrace)
 }
 
 function presentation_flow_owner(target,    current, parent, owner, line) {
@@ -479,11 +527,13 @@ function presentation_track_insert(target,    parent, key, i, child, first_line,
     presentation_insert_indent[after, i] = indent
 }
 
-function presentation_span_end(target,    start, start_indent, line, raw, raw_indent, end, text, lookahead, following, following_indent) {
+function presentation_span_end(target,    start, start_indent, line, raw, raw_indent, end, text, lookahead, following, following_indent, file, max_line) {
     start = node_line[target]
     start_indent = indentation(raw_input_line[start], start)
+    file = expression_input_file(target)
+    max_line = (combined_files_mode && (file in input_file_end_line)) ? input_file_end_line[file] : NR
     end = start
-    for (line = start + 1; line <= NR; line++) {
+    for (line = start + 1; line <= max_line; line++) {
         raw = raw_input_line[line]
         sub(/\r$/, "", raw)
         if (trim(raw) == "") {
@@ -498,10 +548,10 @@ function presentation_span_end(target,    start, start_indent, line, raw, raw_in
             }
             if (text ~ /^#/) {
                 lookahead = line + 1
-                while (lookahead <= NR && (trim(raw_input_line[lookahead]) == "" || trim(raw_input_line[lookahead]) ~ /^#/)) {
+                while (lookahead <= max_line && (trim(raw_input_line[lookahead]) == "" || trim(raw_input_line[lookahead]) ~ /^#/)) {
                     lookahead++
                 }
-                if (lookahead <= NR) {
+                if (lookahead <= max_line) {
                     following = raw_input_line[lookahead]
                     following_indent = indentation(following, lookahead)
                     following = trim(following)

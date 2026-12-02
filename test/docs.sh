@@ -45,6 +45,21 @@ if ! awk -v version=9.9.9 -v sha256=abc123 -f "$ROOT/build/docbuilder.awk" "$ROO
     exit 1
 fi
 
+OVERRIDE_SHA256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+if ! YSH_RELEASE_SHA256="$OVERRIDE_SHA256" "$ROOT/build/site.sh" >/dev/null ||
+    ! grep -Fxq "expected_sha256=$OVERRIDE_SHA256" "$GENERATED/install"; then
+    printf '%s\n' 'build/site.sh did not stamp YSH_RELEASE_SHA256 into .release/site/install.' >&2
+    exit 1
+fi
+for bad_sha in abc123 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg; do
+    if YSH_RELEASE_SHA256="$bad_sha" "$ROOT/build/site.sh" >/dev/null 2>&1; then
+        printf 'build/site.sh accepted invalid YSH_RELEASE_SHA256: %s\n' "$bad_sha" >&2
+        exit 1
+    fi
+done
+# Restore the normal site build with the artifact's own SHA-256.
+"$ROOT/build/site.sh" >/dev/null
+
 CACHE_KEY=$(sed -n 's|.*css/style\.css?\(v=[0-9.][0-9.]*\).*|\1|p' "$ROOT/_static/_www/index.html" | head -n 1)
 if [ -z "$CACHE_KEY" ]; then
     printf '%s\n' 'Homepage no longer carries a stylesheet cache key (css/style.css?v=...).' >&2

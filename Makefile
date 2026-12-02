@@ -2,6 +2,8 @@ AWK_MODULES := $(sort $(wildcard src/awk/*.awk))
 INSTALL_DIR=/usr/local/bin
 RELEASE_VERSION ?= dev
 
+.DELETE_ON_ERROR:
+
 .PHONY: lint test docs-check public-contract operator-manifest conformance toml-conformance schema-conformance json-patch-conformance differential fuzz presentation parser-boundaries adversarial benchmark scale all install uninstall clean
 
 all: ysh lint test docs-check
@@ -13,8 +15,7 @@ build: .release/ysh
 ysh .release/ysh: src/ysh.sh $(AWK_MODULES) src/diff.awk Makefile build/shbuilder.awk
 	@echo "👷 Building"
 	@mkdir -p $(@D)
-	@awk -v release_version="$(RELEASE_VERSION)" -v awk_modules="$(AWK_MODULES)" -v diff_module=src/diff.awk -f build/shbuilder.awk src/ysh.sh > $@
-	@chmod 755 $@
+	@tmp=$@.tmp.$$$$; trap 'rm -f "$$tmp"' 0; awk -v release_version="$(RELEASE_VERSION)" -v awk_modules="$(AWK_MODULES)" -v diff_module=src/diff.awk -f build/shbuilder.awk src/ysh.sh > "$$tmp" && chmod 755 "$$tmp" && mv -f "$$tmp" $@
 
 lint: ysh
 	@echo "👖 Linting"

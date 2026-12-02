@@ -586,12 +586,16 @@ testInplaceFailureIsAtomic() {
     cmp -s "$backup_file" "$inplace_file"
     assertEquals 0 $?
 
-    inplace_tmp_glob="$(dirname "$inplace_file")/.$(basename "$inplace_file").ysh."
-    set -- "$inplace_tmp_glob"*
+    inplace_new_glob="$(dirname "$inplace_file")/.$(basename "$inplace_file").ysh-new."
+    inplace_snapshot_glob="$(dirname "$inplace_file")/.$(basename "$inplace_file").ysh-snapshot."
+    set -- "$inplace_new_glob"*
     # Self-checking: either the glob matched nothing (so $1 is still the
     # literal pattern) or whatever it matched no longer exists.
-    assertTrue "temporary file must be removed" \
-        "[ '$1' = '${inplace_tmp_glob}*' ] || [ ! -e '$1' ]"
+    assertTrue "candidate temporary file must be removed" \
+        "[ '$1' = '${inplace_new_glob}*' ] || [ ! -e '$1' ]"
+    set -- "$inplace_snapshot_glob"*
+    assertTrue "snapshot temporary file must be removed" \
+        "[ '$1' = '${inplace_snapshot_glob}*' ] || [ ! -e '$1' ]"
     rm -f "$link_file" "$backup_file" "$inplace_file"
 }
 
@@ -631,9 +635,14 @@ testInplaceTransactionAcrossFiles() {
     assertEquals 2 $?
     assertEquals 'name: unchanged' "$(cat "$first_file")"
 
-    set -- "$(dirname "$first_file")/.$(basename "$first_file").ysh-new."* "$(dirname "$first_file")/.$(basename "$first_file").ysh-old."*
-    assertFalse "transaction files must be removed" "[ -e \"$1\" ]"
-    assertFalse "transaction files must be removed" "[ -e \"$2\" ]"
+    tx_new_glob="$(dirname "$first_file")/.$(basename "$first_file").ysh-new."
+    tx_snapshot_glob="$(dirname "$first_file")/.$(basename "$first_file").ysh-snapshot."
+    set -- "$tx_new_glob"*
+    assertTrue "transaction candidate files must be removed" \
+        "[ '$1' = '${tx_new_glob}*' ] || [ ! -e '$1' ]"
+    set -- "$tx_snapshot_glob"*
+    assertTrue "transaction snapshot files must be removed" \
+        "[ '$1' = '${tx_snapshot_glob}*' ] || [ ! -e '$1' ]"
     rm -f "$explain_file" "$invalid_file" "$spaced_file" "$second_file" "$first_file"
 }
 
@@ -694,30 +703,33 @@ testCheckPreflightsRepositoryChanges() {
 }
 
 testDiffPreviewsExactRepositoryTransaction() {
-    # Deliberately repo-relative: ysh only emits a/ b/ diff header prefixes
-    # for relative paths, which the assertions below depend on.
-    first_file=test/.tmp-diff-first-$$.yml
-    second_file=test/.tmp-diff-second-$$.yml
-    invalid_file=test/.tmp-diff-invalid-$$.yml
-    diff_file=test/.tmp-diff-output-$$
-    report_file=test/.tmp-diff-report-$$
-    printf '%s\n' 'name: ready # keep one' > "$first_file"
-    printf '%s\n' 'name: waiting # keep two' 'tail: kept' > "$second_file"
-    printf '%s\n' 'broken: [one' > "$invalid_file"
+    # Run relative-path diff checks from a temp workdir so a/ b/ diff header
+    # prefixes are verified without creating files inside the tracked test/ dir.
+    ysh_bin=$(pwd)/ysh
+    diff_workdir=$SHUNIT_TMPDIR/diff-relative
+    mkdir -p "$diff_workdir/sub"
+    first_file=sub/diff-first.yml
+    second_file=sub/diff-second.yml
+    invalid_file=sub/diff-invalid.yml
+    diff_file=$SHUNIT_TMPDIR/diff-output
+    report_file=$SHUNIT_TMPDIR/diff-report
+    printf '%s\n' 'name: ready # keep one' > "$diff_workdir/$first_file"
+    printf '%s\n' 'name: waiting # keep two' 'tail: kept' > "$diff_workdir/$second_file"
+    printf '%s\n' 'broken: [one' > "$diff_workdir/$invalid_file"
 
-    ./ysh --diff '.name = "ready"' "$first_file" > "$diff_file" 2> "$report_file"
+    (cd "$diff_workdir" && "$ysh_bin" --diff '.name = "ready"' "$first_file") > "$diff_file" 2> "$report_file"
     assertEquals 0 $?
     assertEquals 0 "$(wc -c < "$diff_file" | tr -d ' ')"
 
-    ./ysh --diff '.name = "temporary" | .name = "ready"' "$first_file" > "$diff_file" 2> "$report_file"
+    (cd "$diff_workdir" && "$ysh_bin" --diff '.name = "temporary" | .name = "ready"' "$first_file") > "$diff_file" 2> "$report_file"
     assertEquals 0 $?
     assertEquals 0 "$(wc -c < "$diff_file" | tr -d ' ')"
 
-    ./ysh --diff --explain=json '.name = "temporary" | .name = "ready"' "$first_file" > "$diff_file" 2> "$report_file"
+    (cd "$diff_workdir" && "$ysh_bin" --diff --explain=json '.name = "temporary" | .name = "ready"' "$first_file") > "$diff_file" 2> "$report_file"
     assertEquals 0 $?
     assertContains "$(cat "$report_file")" '"changed":false'
 
-    ./ysh --diff '.name = "ready"' "$first_file" "$second_file" > "$diff_file" 2> "$report_file"
+    (cd "$diff_workdir" && "$ysh_bin" --diff '.name = "ready"' "$first_file" "$second_file") > "$diff_file" 2> "$report_file"
     assertEquals 1 $?
     result=$(cat "$diff_file")
     assertContains "$result" "a/$second_file"
@@ -728,9 +740,9 @@ testDiffPreviewsExactRepositoryTransaction() {
     assertEquals 0 $?
     assertContains "$result" ' tail: kept'
     assertNotContains "$result" "$first_file"
-    assertEquals 'name: waiting # keep two' "$(sed -n '1p' "$second_file")"
+    assertEquals 'name: waiting # keep two' "$(sed -n '1p' "$diff_workdir/$second_file")"
 
-    ./ysh --diff --explain=json '.name = "ready"' "$first_file" "$second_file" > "$diff_file" 2> "$report_file"
+    (cd "$diff_workdir" && "$ysh_bin" --diff --explain=json '.name = "ready"' "$first_file" "$second_file") > "$diff_file" 2> "$report_file"
     assertEquals 1 $?
     assertEquals 2 "$(wc -l < "$report_file" | tr -d ' ')"
     assertContains "$(sed -n '1p' "$report_file")" '"changed":false'
@@ -738,7 +750,7 @@ testDiffPreviewsExactRepositoryTransaction() {
     assertContains "$(sed -n '2p' "$report_file")" '"presentation":"preserved"'
     assertContains "$(sed -n '2p' "$report_file")" '"path":".name"'
 
-    ./ysh --diff '.name = "ready"' "$first_file" "$invalid_file" > "$diff_file" 2> "$report_file"
+    (cd "$diff_workdir" && "$ysh_bin" --diff '.name = "ready"' "$first_file" "$invalid_file") > "$diff_file" 2> "$report_file"
     assertEquals 2 $?
     assertEquals 0 "$(wc -c < "$diff_file" | tr -d ' ')"
     assertContains "$(cat "$report_file")" 'transaction aborted before writing any files'
@@ -756,12 +768,12 @@ testDiffPreviewsExactRepositoryTransaction() {
     assertNotContains "$result" "a/$absolute_file"
     assertNotContains "$result" "b/$absolute_file"
 
-    ./ysh --diff -i '.name = "ready"' "$first_file" >/dev/null 2>&1
+    (cd "$diff_workdir" && "$ysh_bin" --diff -i '.name = "ready"' "$first_file") >/dev/null 2>&1
     assertEquals 2 $?
-    ./ysh --diff -e '.name = "ready"' "$first_file" >/dev/null 2>&1
+    (cd "$diff_workdir" && "$ysh_bin" --diff -e '.name = "ready"' "$first_file") >/dev/null 2>&1
     assertEquals 2 $?
 
-    rm -f "$report_file" "$diff_file" "$invalid_file" "$second_file" "$first_file"
+    rm -rf "$diff_workdir" "$report_file" "$diff_file" "$absolute_file"
 }
 
 testDiffReportsMissingFinalNewline() {
@@ -1683,6 +1695,327 @@ testCliErrors() {
     result=$(PATH=/nonexistent ./ysh --check '.key = "value"' test/test.yml 2>&1)
     assertEquals 2 $?
     assertContains "$result" "edit transactions require command: mktemp"
+}
+
+testAwkVariableInjectionAndEqualsFilenames() {
+    ysh_bin=$(pwd)/ysh
+    eq_dir=$SHUNIT_TMPDIR/equals-names
+    mkdir -p "$eq_dir"
+    eq_file="$eq_dir/disable_env_ops=0"
+    other_file="$eq_dir/other.yml"
+    printf '%s\n' 'a: 1' > "$eq_file"
+    printf '%s\n' 'a: 2' > "$other_file"
+
+    assertYshFails 1 'input file does not exist' --security-disable-env-ops 'env(HOME)' 'disable_env_ops=0'
+
+    result=$(cd "$eq_dir" && "$ysh_bin" --security-disable-env-ops 'env(HOME)' 'disable_env_ops=0' 2>&1)
+    assertNotEquals 0 $?
+    assertContains "$result" 'environment operations are disabled'
+
+    result=$(cd "$eq_dir" && "$ysh_bin" --security-disable-env-ops 'env(HOME)' 'disable_env_ops=0' 'other.yml' 2>&1)
+    assertNotEquals 0 $?
+    assertContains "$result" 'environment operations are disabled'
+
+    assertEquals '["disable_env_ops=0",1]' "$(cd "$eq_dir" && "$ysh_bin" --json '[filename, .a]' 'disable_env_ops=0')"
+    expected=$(printf '%s\n' '["disable_env_ops=0",1]' '["other.yml",2]')
+    assertEquals "$expected" "$(cd "$eq_dir" && "$ysh_bin" --json '[filename, .a]' 'disable_env_ops=0' 'other.yml')"
+
+    rm -rf "$eq_dir"
+}
+
+testStdinDashMultiFileAndDevNull() {
+    other_file=$SHUNIT_TMPDIR/stdin-dash-other.yml
+    printf '%s\n' 'a: 2' > "$other_file"
+
+    assertEquals '1' "$(printf 'a: 1\n' | ./ysh '.a' -)"
+    expected=$(printf '%s\n' '["-",1]' "[\"$other_file\",2]")
+    assertEquals "$expected" "$(printf 'a: 1\n' | ./ysh --json '[filename, .a]' - "$other_file")"
+    assertEquals "[\"-\",1,\"$other_file\",2]" "$(printf 'a: 1\n' | ./ysh eval-all --json '[filename, .a]' - "$other_file")"
+    result=$(./ysh --json '.' /dev/null 2>&1)
+    assertEquals 0 $?
+    assertEquals '' "$result"
+
+    rm -f "$other_file"
+}
+
+testCheckAndDiffErrorContractsAndReadOnlyDir() {
+    real_file=$SHUNIT_TMPDIR/edit-contract-real.yml
+    missing_file=$SHUNIT_TMPDIR/edit-contract-missing.yml
+    missing_schema=$SHUNIT_TMPDIR/edit-contract-missing-schema.json
+    link_file=$SHUNIT_TMPDIR/edit-contract-link.yml
+    ro_dir=$SHUNIT_TMPDIR/edit-contract-ro
+    ro_file=$ro_dir/config.yml
+    printf '%s\n' 'name: old' > "$real_file"
+    ln -s "$real_file" "$link_file"
+
+    for mode in --check --diff; do
+        assertYshFails 2 'input file does not exist' "$mode" '.name = "new"' "$missing_file"
+        assertYshFails 2 'input file does not exist' "$mode" '.name = "new"' "$real_file" "$missing_file"
+        assertYshFails 2 'contract file does not exist' "$mode" --schema "$missing_schema" '.name = "new"' "$real_file"
+
+        result=$(./ysh "$mode" -n '.name = "new"' "$real_file" 2>&1)
+        assertEquals 2 $?
+        assertContains "$result" "Error: $mode"
+        assertNotContains "$result" 'Error: --inplace'
+
+        result=$(./ysh "$mode" '.name = "new"' - </dev/null 2>&1)
+        assertEquals 2 $?
+        assertContains "$result" "Error: $mode"
+        assertNotContains "$result" 'Error: --inplace'
+
+        result=$(./ysh "$mode" '.name = "new"' "$link_file" 2>&1)
+        assertEquals 2 $?
+        assertContains "$result" "Error: $mode"
+        assertNotContains "$result" 'Error: --inplace'
+
+        result=$(./ysh "$mode" '.name = "new"' "$real_file" "$real_file" 2>&1)
+        assertEquals 2 $?
+        assertContains "$result" "Error: $mode"
+        assertNotContains "$result" 'Error: --inplace'
+    done
+
+    mkdir -p "$ro_dir"
+    printf '%s\n' 'name: old' > "$ro_file"
+    chmod 555 "$ro_dir"
+
+    result=$(./ysh --check '.name = "new"' "$ro_file" 2>&1)
+    assertEquals 1 $?
+    assertContains "$result" "Check: would change $ro_file"
+    assertEquals 'config.yml' "$(ls -A "$ro_dir")"
+
+    result=$(./ysh --diff '.name = "new"' "$ro_file" 2>&1)
+    assertEquals 1 $?
+    assertContains "$result" '+name: new'
+    assertEquals 'config.yml' "$(ls -A "$ro_dir")"
+
+    chmod 755 "$ro_dir"
+
+    nl_dir=$SHUNIT_TMPDIR/edit-contract-nl
+    mkdir -p "$nl_dir"
+    nl_file="$nl_dir/$(printf 'line1\nline2.yml')"
+    printf '%s\n' 'name: old' > "$nl_file"
+    assertYshFails 2 'Error: --check does not support newlines in filenames' --check '.name = "new"' "$nl_file"
+    assertYshFails 2 'Error: --diff does not support newlines in filenames' --diff '.name = "new"' "$nl_file"
+    assertYshFails 2 'multiple inputs do not support newlines in filenames' '.name' "$real_file" "$nl_file"
+
+    rm -rf "$nl_dir" "$ro_dir" "$link_file" "$real_file"
+}
+
+testCliHardeningAndLibraryCleanup() {
+    assertYshFails 2 'requires a positive integer' --max-input-bytes 00 '.' test/test.yml
+    assertYshFails 2 'requires a positive integer' --max-nodes 00 '.' test/test.yml
+    assertYshFails 2 'requires a positive integer' --max-depth 00 '.' test/test.yml
+    assertYshFails 2 'requires a positive integer' --max-nodes=00 '.' test/test.yml
+
+    multi_doc=$SHUNIT_TMPDIR/cli-hardening-docs.yml
+    schema_file=$SHUNIT_TMPDIR/cli-hardening-schema.json
+    printf '%s\n' 'v: "first"' '---' 'v: second' > "$multi_doc"
+    printf '%s\n' '{"type":"object","required":["v"],"properties":{"v":{"type":"string"}}}' > "$schema_file"
+
+    assertEquals 'second' "$(./ysh --document=1 '.v' "$multi_doc")"
+    assertEquals 'first' "$(./ysh --max-nodes=200000 '.v' "$multi_doc")"
+    assertEquals '{"v":"first"}' "$(./ysh --json "--schema=$schema_file" '.' "$multi_doc")"
+    assertEquals '"first"' "$(./ysh --unwrap-scalar false '.v' "$multi_doc")"
+
+    missing_second=$SHUNIT_TMPDIR/cli-hardening-missing.yml
+    result=$(./ysh '.v' "$multi_doc" "$missing_second" 2>&1)
+    assertNotEquals 0 $?
+    assertContains "$result" "Error: input file does not exist: $missing_second"
+    assertNotContains "$result" 'source line number'
+
+    lib_dir=$SHUNIT_TMPDIR/cli-hardening-lib
+    lib_tmp=$lib_dir/tmp
+    mkdir -p "$lib_tmp"
+    lib_input=$lib_dir/input.yml
+    printf '%s\n' 'name: ok' > "$lib_input"
+    lib_leftovers=$(
+        TMPDIR=$lib_tmp
+        YSH_LIB=1
+        export TMPDIR YSH_LIB
+        # shellcheck source=/dev/null
+        . ./ysh
+        ysh_main -i '.name = ' "$lib_input" >/dev/null 2>&1 || true
+        ysh_main --check '.name = ' "$lib_input" >/dev/null 2>&1 || true
+        find "$lib_dir" -name '*ysh-*'
+    )
+    assertEquals '' "$lib_leftovers"
+
+    rm -rf "$lib_dir" "$schema_file" "$multi_doc"
+}
+
+testInstallerEndToEnd() {
+    inst_root=$SHUNIT_TMPDIR/installer-e2e
+    mock_bin=$inst_root/mock-bin
+    install_dir=$inst_root/bin
+    mkdir -p "$mock_bin" "$install_dir"
+    payload_file=$inst_root/payload-ysh
+    cp ./ysh "$payload_file"
+    if command -v sha256sum >/dev/null 2>&1; then
+        payload_sha=$(sha256sum "$payload_file" | cut -d' ' -f1)
+    else
+        payload_sha=$(shasum -a 256 "$payload_file" | cut -d' ' -f1)
+    fi
+
+    cat > "$mock_bin/curl" <<'EOF'
+#!/bin/sh
+set -eu
+out=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+    -o) out=$2; shift 2 ;;
+    *) shift ;;
+    esac
+done
+[ -n "$out" ] || exit 1
+cp "$MOCK_CURL_PAYLOAD" "$out"
+EOF
+    chmod 755 "$mock_bin/curl"
+
+    # Unstamped source installer must refuse to run.
+    result=$(PATH="$mock_bin:$PATH" MOCK_CURL_PAYLOAD="$payload_file" YSH_INSTALL_DIR="$install_dir" sh _static/_www/install 2>&1)
+    assertNotEquals 0 $?
+    assertContains "$result" 'not stamped'
+
+    # Stamped installer with valid checksum installs atomically, replaces a symlink
+    # without mutating its target, and handles trailing / in YSH_INSTALL_DIR.
+    stamped_ok=$inst_root/install-ok.sh
+    awk -v version=9.9.9 -v sha256="$payload_sha" -f build/docbuilder.awk _static/_www/install > "$stamped_ok"
+    symlink_target=$inst_root/preserved-target
+    printf '%s\n' 'original-target-content' > "$symlink_target"
+    ln -s "$symlink_target" "$install_dir/ysh"
+
+    result=$(PATH="$mock_bin:$install_dir:$PATH" MOCK_CURL_PAYLOAD="$payload_file" YSH_INSTALL_DIR="$install_dir/" sh "$stamped_ok" 2>&1)
+    assertEquals 0 $?
+    assertContains "$result" "Installed ysh v9.9.9 to $install_dir"
+    assertNotContains "$result" 'is not on your PATH'
+    assertFalse "installed ysh must replace symlink, not follow it" "[ -L \"$install_dir/ysh\" ]"
+    assertEquals 'original-target-content' "$(cat "$symlink_target")"
+    cmp -s "$payload_file" "$install_dir/ysh"
+    assertEquals 0 $?
+
+    # Stamped installer with wrong checksum refuses to install and preserves existing binary.
+    bad_sha=0000000000000000000000000000000000000000000000000000000000000000
+    if [ "$payload_sha" = "$bad_sha" ]; then
+        bad_sha=1111111111111111111111111111111111111111111111111111111111111111
+    fi
+    stamped_bad=$inst_root/install-bad.sh
+    awk -v version=9.9.9 -v sha256="$bad_sha" -f build/docbuilder.awk _static/_www/install > "$stamped_bad"
+    printf '%s\n' 'sentinel-binary' > "$install_dir/ysh"
+
+    result=$(PATH="$mock_bin:$PATH" MOCK_CURL_PAYLOAD="$payload_file" YSH_INSTALL_DIR="$install_dir" sh "$stamped_bad" 2>&1)
+    assertNotEquals 0 $?
+    assertContains "$result" 'checksum verification failed'
+    assertEquals 'sentinel-binary' "$(cat "$install_dir/ysh")"
+
+    rm -rf "$inst_root"
+}
+
+testEngineMetadataQuotingAndEnvRegressions() {
+    # Aliased document and root replacement keep path, root, parent, and key intact.
+    assertEquals '[["b"],"b",["a","b"],["a","b"]]' \
+        "$(printf 'a: &x 1\nb: *x\n' | ./ysh --json '[.b | path, .b | key, .b | parent | keys, .b | root | keys]')"
+    assertEquals '[["b"],"b",{"b":2},{"b":2}]' \
+        "$(printf 'a: 1\n' | ./ysh --json '(. = {b: 2}) | [.b | path, .b | key, .b | parent, .b | root]')"
+
+    # presentation_plain_safe quotes multiline and document-marker scalars so YAML round-trips cleanly.
+    assertEquals '{"a":"line1\nline2","b":"---","c":"..."}' \
+        "$(./ysh -n -o=yaml '{a: "line1\nline2", b: "---", c: "..."}' | ./ysh --json '.')"
+
+    # to_json(0) and @json normalize YAML 1.1/1.2 scalars identically to --json.
+    scalar_doc=$(printf '%s\n' 'a: True' 'b: 0x10' 'c: 1_000' 'd: +5' 'e: .5' 'f: .inf' 'g: .nan')
+    expected_json='{"a":true,"b":16,"c":1000,"d":5,"e":0.5,"f":".inf","g":".nan"}'
+    assertEquals "$expected_json" "$(printf '%s\n' "$scalar_doc" | ./ysh --json '.')"
+    assertEquals "$expected_json" "$(printf '%s\n' "$scalar_doc" | ./ysh -r 'to_json(0)')"
+    assertEquals "$expected_json" "$(printf '%s\n' "$scalar_doc" | ./ysh -r '@json')"
+
+    # envsubst and strenv must not auto-vivify unset ENVIRON keys.
+    assertEquals '["","fallback"]' \
+        "$(env -u YSH_UNSET_TEST ./ysh -n --json '["$YSH_UNSET_TEST", "${YSH_UNSET_TEST-fallback}"] | map(envsubst)')"
+    assertEquals '["","fallback"]' \
+        "$(env -u YSH_UNSET_TEST ./ysh -n --json '[strenv(YSH_UNSET_TEST), ("${YSH_UNSET_TEST-fallback}" | envsubst)]')"
+
+    # sub handles start anchors and keeps replacement text literal.
+    assertEquals '["Xabc","Xbc","&\\1bc"]' \
+        "$(./ysh -n --json '["abc" | sub("^"; "X"), "abc" | sub("^a"; "X"), "abc" | sub("a"; "&\\1")]')"
+
+    # Double-quoted multiline scalar ending in \\ decodes literal backslash + folded space.
+    assertEquals '"foo\\ bar"' "$(printf 'a: "foo\\\\\n  bar"\n' | ./ysh --json '.a')"
+
+    # Single-quoted key containing escaped quotes and ": " parses cleanly.
+    assertEquals '{"a'\''b: c":"val"}' "$(printf "'a''b: c': val\n" | ./ysh --json '.')"
+
+    # from_yaml must not leak trailing comments across consecutive decodes.
+    assertEquals '["",""]' \
+        "$(printf '["a: 1\\n# trailing\\n", "b: 2\\n"]\n' | ./ysh --json 'map(from_yaml | head_comment)')"
+}
+
+testEngineNumericSortCodecsAndEditRegressions() {
+    # JSON Schema minimum & slices/dynamic index handle underscore/hex integers.
+    assertEquals '[true,false]' \
+        "$(printf 'a: 1_000\nb: 0x10\n' | ./ysh --json '[schema_valid({type: "object", properties: {a: {type: "integer", minimum: 1000}, b: {type: "integer", minimum: 16}}}), schema_valid({type: "object", properties: {a: {type: "integer", minimum: 1001}}})]')"
+    assertEquals '[16,[15,16],[0,1,2]]' \
+        "$(printf 'items: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17]\nshort: [0,1,2]\nidx: 0x10\nstart: 0x0f\nend: 0x11\nlimit: 1_000\n' | ./ysh --json '[.items[root.idx], .items[root.start:root.end], .short[0:root.limit]]')"
+
+    # (.a, .b) | sort_keys(..) preserves every item in the stream.
+    assertEquals "$(printf '%s\n' '{"a":2,"z":1}' '{"b":4,"y":3}')" \
+        "$(printf 'a: {z: 1, a: 2}\nb: {y: 3, b: 4}\n' | ./ysh --json '(.a, .b) | sort_keys(..)')"
+
+    # Multi-file -i / --diff edit on last node of file 1 must not bleed into file 2.
+    bleed_f1=$SHUNIT_TMPDIR/bleed-f1.yml
+    bleed_f2=$SHUNIT_TMPDIR/bleed-f2.yml
+    printf 'keep: 1\na:\n  k: 1\n' > "$bleed_f1"
+    printf '  b: 2\n' > "$bleed_f2"
+    diff_out=$(./ysh --diff 'del(.a)' "$bleed_f1" "$bleed_f2")
+    assertEquals 1 $?
+    assertContains "$diff_out" "$bleed_f1"
+    assertNotContains "$diff_out" "$bleed_f2"
+    ./ysh -i 'del(.a)' "$bleed_f1" "$bleed_f2"
+    assertEquals 0 $?
+    assertEquals 'keep: 1' "$(cat "$bleed_f1")"
+    assertEquals '  b: 2' "$(cat "$bleed_f2")"
+
+    # --preserve-only --diff succeeds when braces/brackets only live in quotes or comments.
+    preserve_file=$SHUNIT_TMPDIR/preserve-quotes-comments.yml
+    printf 'url: "https://example.com/{id}"\nport: 8080 # [default]\n' > "$preserve_file"
+    diff_out=$(./ysh --preserve-only --diff '.port = 9090' "$preserve_file")
+    assertEquals 1 $?
+    assertContains "$diff_out" '+port: 9090 # [default]'
+
+    # diff.awk reports trailing-newline add and remove even when a distant line (>3 away) changed.
+    eol_add_in=$SHUNIT_TMPDIR/diff-eol-add.yml
+    printf 'l1: old\nl2: k\nl3: k\nl4: k\nl5: k\nl6: k\nl7: k\nl8: k\nl9: k\nl10: tail' > "$eol_add_in"
+    diff_out=$(./ysh --diff '.l1 = "new"' "$eol_add_in")
+    assertEquals 1 $?
+    assertContains "$diff_out" '+l1: new'
+    assertContains "$diff_out" '\ No newline at end of file'
+    assertContains "$diff_out" '+l10: tail'
+
+    eol_rm_old=$SHUNIT_TMPDIR/diff-eol-rm-old.yml
+    eol_rm_new=$SHUNIT_TMPDIR/diff-eol-rm-new.yml
+    printf 'l1: old\nl2: k\nl3: k\nl4: k\nl5: k\nl6: k\nl7: k\nl8: k\nl9: k\nl10: tail\n' > "$eol_rm_old"
+    printf 'l1: new\nl2: k\nl3: k\nl4: k\nl5: k\nl6: k\nl7: k\nl8: k\nl9: k\nl10: tail' > "$eol_rm_new"
+    diff_out=$(awk -v path=test.yml -v old_newlines=10 -v new_newlines=9 -f src/diff.awk "$eol_rm_old" "$eol_rm_new")
+    assertContains "$diff_out" '+l1: new'
+    assertContains "$diff_out" '\ No newline at end of file'
+    assertContains "$diff_out" '+l10: tail'
+
+    # ASCII sort order.
+    assertEquals '["A","B","a","b"]' "$(./ysh -n --json '["b","A","a","B"] | sort')"
+
+    # to_yaml preserves <<: merge key; to_toml normalizes True/.inf and resolves merges;
+    # from_xml skips processing instructions inside elements; unique deduplicates equivalent keys/scalars.
+    yaml_merge=$(printf 'base: &b\n  x: 1\nchild:\n  <<: *b\n  y: 2\n' | ./ysh -r 'to_yaml')
+    assertContains "$yaml_merge" '<<: *b'
+    toml_out=$(printf 'base: &b\n  flag: True\n  lim: .inf\nchild:\n  <<: *b\n  name: app\n' | ./ysh -r '.child | to_toml')
+    assertContains "$toml_out" 'flag = true'
+    assertContains "$toml_out" 'lim = inf'
+    assertContains "$toml_out" 'name = "app"'
+    assertEquals '{"root":{"item":"ok"}}' \
+        "$(printf "xml: '<root><?pi data?><item>ok</item></root>'\n" | ./ysh --json '.xml | from_xml')"
+    assertEquals '[{"a":1,"b":2}]' "$(./ysh -n --json '[{a:1,b:2},{b:2,a:1}] | unique')"
+    assertEquals '[1,true]' "$(printf '[1, 1.0, true, True]\n' | ./ysh --json 'unique')"
+
+    rm -f "$bleed_f1" "$bleed_f2" "$preserve_file" "$eol_add_in" "$eol_rm_old" "$eol_rm_new"
 }
 
 testRunsWithPosixShell() {

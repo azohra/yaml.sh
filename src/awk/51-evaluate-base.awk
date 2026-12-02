@@ -32,7 +32,7 @@ function expression_evaluate_base(kind, expression, input,    output, middle, le
         }
         for (i = 1; i <= expression_stream_count[input]; i++) {
             if (kind == "strenv") {
-                expression_stream_push(output, expression_scalar(ENVIRON[key], "string"))
+                expression_stream_push(output, expression_scalar((key in ENVIRON) ? ENVIRON[key] : "", "string"))
             } else {
                 expression_stream_push(output, parse_value(ENVIRON[key], 0, -1, 0))
             }

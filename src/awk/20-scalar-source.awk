@@ -112,7 +112,8 @@ function fold_quoted_scalar(value, double_quoted,    count, i, line, result, con
             breaks = 0
         }
 
-        if (double_quoted && substr(result, length(result), 1) == "\\") {
+        if (i < count && double_quoted && content != "" &&
+            trailing_backslash_count(content, length(content)) % 2 == 1) {
             result = substr(result, 1, length(result) - 1)
             escaped_break = 1
         } else if (i < count) {
@@ -216,6 +217,10 @@ function strip_inline_comment(value,    i, char, previous, quote, escaped, brace
             continue
         }
         if (quote != "") {
+            if (quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
+                i++
+                continue
+            }
             if (char == quote) {
                 quote = ""
             }
@@ -253,6 +258,10 @@ function strip_flow_line_comment(value,    i, char, previous, quote, escaped) {
             continue
         }
         if (quote != "") {
+            if (quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
+                i++
+                continue
+            }
             if (char == quote) {
                 quote = ""
             }
@@ -440,6 +449,10 @@ function find_top_level_colon(value, require_space,    i, char, next_char, previ
             continue
         }
         if (quote != "") {
+            if (quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
+                i++
+                continue
+            }
             if (char == quote) {
                 quote = ""
             }
@@ -514,6 +527,10 @@ function split_flow(value, output, offsets,    count, start, i, char, quote, esc
             continue
         }
         if (quote != "") {
+            if (quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
+                i++
+                continue
+            }
             if (char == quote) {
                 quote = ""
             }

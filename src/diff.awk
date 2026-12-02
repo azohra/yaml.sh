@@ -126,20 +126,27 @@ END {
     old_has_eol = old_count == 0 || old_newlines + 0 == old_count
     new_has_eol = new_count == 0 || new_newlines + 0 == new_count
     if (!myers()) fallback()
-    if (old_count == new_count && old_count > 0 && old_has_eol != new_has_eol) {
-        same_text = 1
-        for (i = 1; i <= old_count; i++) {
-            if (old_line[i] != new_line[i]) {
-                same_text = 0
-                break
+    old_number = 1
+    new_number = 1
+    for (i = 1; i <= diff_count; i++) {
+        if (diff_type[i] == " " && ((old_number == old_count && !old_has_eol) != (new_number == new_count && !new_has_eol))) {
+            split_text = diff_text[i]
+            diff_type[i] = "-"
+            insert_at = i + 1
+            while (insert_at <= diff_count && diff_type[insert_at] == "-") {
+                insert_at++
             }
+            for (j = diff_count; j >= insert_at; j--) {
+                diff_type[j + 1] = diff_type[j]
+                diff_text[j + 1] = diff_text[j]
+            }
+            diff_count++
+            diff_type[insert_at] = "+"
+            diff_text[insert_at] = split_text
+            break
         }
-        if (same_text) {
-            diff_count = 0
-            for (i = 1; i < old_count; i++) remember(" ", old_line[i])
-            remember("-", old_line[old_count])
-            remember("+", new_line[new_count])
-        }
+        if (diff_type[i] != "+") old_number++
+        if (diff_type[i] != "-") new_number++
     }
     old_number = 1
     new_number = 1

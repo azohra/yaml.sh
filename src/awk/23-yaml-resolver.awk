@@ -23,12 +23,12 @@ function validate_aliases(    node, parent) {
         if (node_kind[node] != "alias") {
             continue
         }
-        parent = node_parent[node]
+        parent = node_parent_of(node)
         while (parent) {
             if (parent == alias_target[node]) {
                 fail("recursive alias *" node_value[node] " on line " node_line[node])
             }
-            parent = node_parent[parent]
+            parent = node_parent_of(parent)
         }
     }
 }

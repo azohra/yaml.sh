@@ -1,3 +1,7 @@
+function node_parent_of(node) {
+    return (node in node_parent) ? node_parent[node] : 0
+}
+
 function new_node(kind, source_line, value, value_type, tag,    node) {
     if (max_nodes > 0 && node_count >= max_nodes) {
         fail("node limit exceeded (max " max_nodes ")")
