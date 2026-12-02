@@ -15,6 +15,7 @@ operator	Date and time	excluded	calendar and timezone operators are not implemen
 operator	Delete	supported	del, delpaths, mapping and sequence targets	testExpressionPathBasedUpdates
 operator	Divide	supported	numeric / and /=; zero is rejected	testExpressionArithmetic
 operator	Document index	supported	documentIndex across streams and files	testEvalAllAcrossFiles
+operator	Empty	supported	empty produces no results	testExitStatusAndEmptyStreams
 operator	Encode and decode	focused	from_json, from_yaml, from_toml, from_ini, from_xml, from_props, from_csv, from_tsv; matching to_* and shorthand forms; Base64, URI, shell	testConfigurationFormatCodecs, testExpressionPortableUtilities
 operator	Entries	supported	to_entries, from_entries, with_entries	testExpressionEntries
 operator	Environment	supported	env, strenv, envsubst options; disable switch	testExpressionEnvironmentComposition
@@ -26,7 +27,7 @@ operator	Filter	supported	arrays and mapping values	testExpressionFocusedCollect
 operator	First	supported	first value and first(condition)	testExpressionFocusedCollectionOperators
 operator	Flatten	focused	complete recursive flatten	testExpressionProjectedCollectionsAndQuantifiers
 operator	Group by	supported	scalar grouping keys	testExpressionProjectedCollectionsAndQuantifiers
-operator	Has	supported	mapping keys and positive/negative sequence indexes	testExpressionCollectionHelpers
+operator	Has	supported	mapping keys and non-negative sequence indexes	testExpressionCollectionHelpers
 operator	Keys	supported	mapping keys and sequence indexes	testExpressionCollectionHelpers
 operator	Kind	supported	scalar, map, seq	testExpressionKindAndType
 operator	Length	supported	strings, collections, null	testExpressionCollectionHelpers
@@ -49,8 +50,8 @@ operator	Reverse	supported	sequences	testExpressionSequenceAndStringHelpers
 operator	Root	supported	graph/document root from any selected descendant	testConfigurationPointersAndPatches
 operator	Select	supported	scalar and structural predicates	testExpressionSelectAndComparisons
 operator	Shuffle	focused	portable Fisher-Yates shuffle; --shuffle-seed supplies reproducible runs	testExpressionPortableUtilities
-operator	Slice array	supported	positive, negative, and open sequence slices	testExpressionSlicesInterpolationAndRegex
-operator	Sort	supported	sort, sort_by, scalar ordering	testExpressionProjectedCollectionsAndQuantifiers
+operator	Slice array	supported	positive, negative, and open sequence and string slices	testExpressionSlicesInterpolationAndRegex
+operator	Sort	supported	sort, sort_by; numeric ordering for numbers, ASCII order for strings	testExpressionProjectedCollectionsAndQuantifiers
 operator	Sort keys	supported	targeted and recursive sort_keys(..)	testExpressionCapabilityClosure
 operator	Split into documents	focused	split_doc is explicit and idempotent; YAML streams are always document-separated	testExpressionCapabilityClosure
 operator	Strings	focused	interpolation, string slices, case, trim, to_string, split/join, contains/prefix/suffix, POSIX test/sub	testExpressionCapabilityClosure, testConfigurationPointersAndPatches
@@ -61,5 +62,6 @@ operator	To number	supported	decimal integer and float strings	testExpressionCon
 operator	Traverse	supported	keys, dynamic keys, indexes, splats, optional traversal	testExpressionIterationAndPipes
 operator	Union	supported	comma streams	testExpressionMapAndCommaStreams
 operator	Unique	supported	unique, unique_by	testExpressionProjectedCollectionsAndQuantifiers
+operator	Validate	focused	validate, schema_valid, schema_errors against JSON Schema 2020-12 profile	testConfigurationSchemaContracts
 operator	Variables	supported	value bindings, ref, dynamic lookup, reducer bindings	testExpressionVariablesAndDynamicIndexes
 operator	With	supported	scoped updates over one or many matches	testExpressionStructuralContextAndScopedUpdates

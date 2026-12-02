@@ -21,7 +21,8 @@ One readable shell file for querying, transforming, and carefully editing YAML.
 
 Usage:
   ysh [options] QUERY [FILE...]
-  ysh eval-all [options] QUERY FILE...
+  ysh eval|e [options] QUERY [FILE...]
+  ysh eval-all|ea [options] QUERY FILE...
   ysh [options] FILE
   command | ysh [options] QUERY
 
@@ -35,7 +36,8 @@ Examples:
 
 Output:
   -p, --input-format FMT  yaml, json, toml, ini, xml, or auto
-  -o, --output FORMAT     value, raw, json, yaml, toml, ini, or xml
+  -o, --output, --output-format FORMAT
+                          value, raw, json, yaml, toml, ini, or xml
   -r, --raw-output        print scalar values without JSON quoting
       --json              emit JSON
   -y, --yaml-output       emit YAML
@@ -52,14 +54,15 @@ Documents:
   -d, --document INDEX    select a zero-based YAML document
       --all-documents     evaluate every document in a stream
   -n, --null-input        build output without reading input
-  -i, --inplace           update YAML files, rolling back a failed write
+  -i, --inplace, --in-place
+                          update YAML files, rolling back a failed write
       --check             report whether an edit would change files (0 clean, 1 changed, 2 error)
-      --diff              preview edits as unified diffs without writing
+      --diff              preview edits as unified diffs without writing (0 clean, 1 changed, 2 error)
       --preserve-only     refuse changes that cannot keep comments and formatting
 
 Evaluation:
   -e, --exit-status       fail on no result, null, or false
-      --explain           summarize selections, changes, and formatting behavior
+      --explain           summarize selections, changes, and formatting behaviour
       --explain=json      emit one JSON Lines summary per input without YAML values
       --security-disable-env-ops
                           disable env(), strenv(), and envsubst

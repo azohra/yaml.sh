@@ -152,13 +152,13 @@
         </div>
         <div class="demo-panel" id="panel-validate" role="tabpanel" aria-labelledby="tab-validate" hidden>
           <div class="demo-panel-head">
-            <p class="demo-label">Validate a file, apply a standard patch, and preview the result.</p>
+            <p class="demo-label">Apply a standard patch, validate the result against a schema, and preview the diff.</p>
             <button class="demo-copy" type="button" data-copy="demo-validate-cmd" data-label="Copy">Copy</button>
           </div>
           <pre><code><span class="prompt" aria-hidden="true">$ </span><span id="demo-validate-cmd">ysh --schema deploy.schema.json --apply-patch promote.json --diff deploy.yml</span>
 --- a/deploy.yml
 +++ b/deploy.yml
-@@ -4 +4 @@
+@@ -4,1 +4,1 @@
 -  tag: old
 +  tag: stable</code></pre>
         </div>
@@ -199,7 +199,7 @@ node  1  mapping  line=1</code></pre>
         <article class="feature">
           <p class="feature-index">02 / PRECISE</p>
           <h3>Keys stay keys.</h3>
-          <p>Use <code>.["key.with.dots"]</code> when punctuation belongs to the YAML—not the query.</p>
+          <p>Use <code>.["key.with.dots"]</code> when punctuation belongs to the YAML — not the query.</p>
         </article>
         <article class="feature feature-accent">
           <p class="feature-index">03 / DOCUMENTED</p>
@@ -226,7 +226,7 @@ node  1  mapping  line=1</code></pre>
         <h2 id="story-title">The YAML parser that got out of hand.</h2>
       </div>
       <div>
-        <p>An old Bash experiment grew into one improbably capable shell file in one increasingly unreasonable day. This is how the constraint shaped the tool, and what building it with Codex made possible.</p>
+        <p>How an old Bash experiment grew a node graph, a query language, and comment-preserving edits without outgrowing one POSIX shell file.</p>
         <a href="/story/">Read the story <span aria-hidden="true">→</span></a>
       </div>
     </section>

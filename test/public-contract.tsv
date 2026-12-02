@@ -49,4 +49,4 @@ diagnostics	node-metadata	focused	supporting	test:testExpressionNodeMetadata
 diagnostics	value-free-explain	supported	core	test:testExplainPresentationDecision
 performance	bounded-scale	focused	core	gate:bench/scale.sh
 documentation	static-framework-free-site	supported	supporting	gate:test/docs.sh
-release	signed-versioned-artifacts	supported	core	manifest:VERSIONING.md
+release	checksummed-versioned-artifacts	supported	core	manifest:VERSIONING.md

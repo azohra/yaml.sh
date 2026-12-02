@@ -30,7 +30,7 @@ The Left Hand of Darkness
 $ ysh --preserve-only --diff '.theme = "midnight"' settings.yml
 --- a/settings.yml
 +++ b/settings.yml
-@@ -1 +1 @@
+@@ -1,1 +1,1 @@
 -theme: light # terminal colours
 +theme: midnight # terminal colours
 ```
@@ -57,7 +57,7 @@ Read-only queries require `/bin/sh` and AWK. `--check`, `--diff`, and `-i` also 
 
 ### Query and transform
 
-Use paths, pipes, filters, reducers, construction, and updates without flattening away YAML types, anchors, aliases, or merge keys.
+Use paths, pipes, filters, reducers, construction, and updates while keeping YAML types, anchors, aliases, and merge keys.
 
 ```sh
 ysh '.albums | map(select(.rating >= 9)) | map(.title)' music.yml
@@ -76,7 +76,7 @@ ysh --preserve-only -i '.image.tag = "stable"' services/*.yml
 
 YAML.sh can update scalars, collections, block scalars, comments, and ordering while leaving unrelated text alone. `--preserve-only` refuses a change when it cannot keep that promise.
 
-`--check` and `--diff` write nothing and return `0` when clean, `1` when files would change, and `2` on error. Multi-file writes are fully prepared before the first replacement, skip unchanged files, stop if a file changes after YAML.sh reads it, and roll back a failed write.
+`--check` and `--diff` write nothing (`--check` omits diffs) and return `0` when clean, `1` when files would change, and `2` on error. Multi-file writes are fully prepared before the first replacement, skip unchanged files, stop if a file changes after YAML.sh reads it, and roll back a failed write.
 
 ### Validate, patch, and convert
 
@@ -106,8 +106,6 @@ Events and AST output show how YAML.sh understood a document. Explain mode repor
 YAML files are data; queries are programs. Queries cannot execute commands or open network connections, but they can explicitly read environment variables or local files, and `eval` can compile a dynamically supplied expression. Those capabilities can be disabled independently. Read [security and limits](https://yaml.azohra.com/docs/security/) before running untrusted input.
 
 ## What's supported — and what isn't
-
-YAML.sh documents what it supports:
 
 - [YAML support](https://yaml.azohra.com/docs/yaml-support/) records accepted and rejected syntax.
 - [Queries](https://yaml.azohra.com/docs/queries/) defines the expression language.

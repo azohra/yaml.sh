@@ -35,22 +35,22 @@ Preview the exact write first:
 ysh --diff '.image.tag = "stable"' deploy.yml
 ```
 
-Exit status is `0` when no change is needed, `1` when the file would change, and `2` for an invalid query or input. Use `--check` when a quiet answer is enough. Then write the same update:
+Exit status is `0` when clean, `1` when files would change, and `2` on invalid input or an invalid query. Use `--check` when you do not need a diff: it writes nothing, omits diffs, prints a short change summary to stderr (suppressed under `--explain=json`), and uses the same `0`/`1`/`2` exit codes. Then write the update:
 
 ```sh
 ysh -i '.image.tag = "stable"' deploy.yml
 ```
 
-`-i` refuses symlinks and only replaces the original after every document succeeds.
+`-i` refuses symlinks and replaces files only after every document succeeds.
 
-When preserving comments and layout is mandatory, make it executable policy:
+Fail instead of reformatting when comments and layout must stay intact:
 
 ```sh
 ysh --preserve-only --diff '.image.tag = "stable"' deploy.yml
 ysh --preserve-only -i '.image.tag = "stable"' deploy.yml
 ```
 
-The command fails instead of falling back to regenerated YAML. See [documents and file edits](documents.md) for the complete preservation and write behavior.
+The command fails rather than falling back to regenerated YAML. See [editing files & documents](documents.md) for the preservation matrix and multi-file write behaviour.
 
 Apply the same checked edit to several files:
 
@@ -60,7 +60,7 @@ ysh --diff '.image.tag = "stable"' services/*.yml
 ysh --explain=json -i '.image.tag = "stable"' services/*.yml 2>changes.jsonl
 ```
 
-Every candidate is prepared before the first replacement. The JSON Lines report records paths and decisions without recording changed values.
+Every candidate is prepared before the first replacement. The JSON Lines report records paths and decisions without changed values.
 
 Require an invariant before changing anything:
 
@@ -70,7 +70,7 @@ ysh --diff "$query" deploy.yml
 ysh -i "$query" deploy.yml
 ```
 
-`error(MESSAGE)` aborts the complete command. Boolean `and` and `or` short-circuit, so the error runs only when its guard fails.
+`error(MESSAGE)` aborts the entire command. Boolean `and` and `or` short-circuit, so the error runs only when its guard fails.
 
 ## Set values from the environment
 
@@ -81,7 +81,7 @@ IMAGE_TAG=stable ysh -i '.image.tag = strenv(IMAGE_TAG)' deploy.yml
 LIMITS='{cpu: 2, memory: 512Mi}' ysh '.resources = env(LIMITS)' deploy.yml
 ```
 
-Disable environment operators when expressions are untrusted:
+Disable environment operators when expressions should not read ambient variables:
 
 ```sh
 ysh --security-disable-env-ops '.services | length' config.yml
@@ -95,7 +95,7 @@ ysh '.embedded | from_yaml | .image.tag' config.yml
 ysh '.rows | @csv' config.yml
 ```
 
-The same expression surface supports JSON, YAML, TOML, INI, XML, properties, CSV, TSV, Base64, URI, and shell text. See the [query guide](queries.md#encode-decode-evaluate-and-load) for the exact forms.
+The expression surface covers JSON, YAML, TOML, INI, XML, properties, CSV, TSV, Base64, URI, and shell text. See the [query guide](queries.md#encode-decode-evaluate-and-load) for the exact forms.
 
 ## Validate and patch configuration
 
@@ -105,20 +105,20 @@ Gate a document with a local schema:
 ysh --schema service.schema.json '.' service.yml
 ```
 
-Preview and apply the same RFC 6902 patch while preserving supported YAML source details:
+Preview and apply an RFC 6902 patch while keeping comments and layout intact:
 
 ```sh
 ysh --apply-patch change.json --preserve-only --diff service.yml
 ysh --apply-patch change.json --preserve-only -i service.yml
 ```
 
-Generate the patch first when you have a desired document:
+Generate a patch from two documents:
 
 ```sh
 ysh --json --generate-patch desired.yml '.' current.yml > change.json
 ```
 
-See [validate, patch, and convert](contracts.md) for Merge Patch, structured schema errors, and direct TOML/INI/XML conversion.
+See [validate, patch & convert](contracts.md) for Merge Patch, `validate`, structured schema errors, combined-flag order, and direct TOML/INI/XML conversion.
 
 ## Load local configuration
 
@@ -127,7 +127,7 @@ ysh -n 'load("defaults.yml") * load("production.yml")'
 ysh -n 'load_props("application.properties")'
 ```
 
-Use `--security-disable-file-ops` when the query must not choose local paths. Loaded content shares the normal input-byte ceiling.
+Use `--security-disable-file-ops` when the query must not choose local paths. Loaded content shares `--max-input-bytes`.
 
 ## Merge defaults with an override
 
@@ -135,9 +135,7 @@ Use `--security-disable-file-ops` when the query must not choose local paths. Lo
 ysh eval-all 'select(fileIndex == 0) * select(fileIndex == 1)' defaults.yml production.yml
 ```
 
-The right mapping wins at scalar leaves.
-
-Choose how arrays and keys merge:
+The right mapping wins at scalar leaves. Control array and key policies with merge modifiers:
 
 ```sh
 ysh -n --json '{ports: [80]} *+ {ports: [443]}'       # append arrays
@@ -149,7 +147,7 @@ Use `*d` to merge array entries by index.
 
 ## Share data across files
 
-Writable `eval-all` evaluates once over every input, so one file can supply a value used to update the others:
+Writable `eval-all` evaluates once across every input so one file can supply values to update the others:
 
 ```sh
 query='select(fileIndex == 0).version as $version | select(fileIndex > 0).release.version = $version'
@@ -157,7 +155,7 @@ ysh eval-all --check "$query" release.yml services/*.yml
 ysh eval-all -i "$query" release.yml services/*.yml
 ```
 
-All changed candidates are prepared before writing. Unchanged files are not replaced.
+All changed candidates are prepared before writing, and unchanged files are not touched.
 
 ## Work across every document
 
@@ -169,7 +167,7 @@ ysh --document 2 '.spec' stream.yml
 ## Build new YAML
 
 ```sh
-ysh -n -o=yaml '{name: "api", enabled: true, ports: [8080, 8443]}'
+ysh -n -o yaml '{name: "api", enabled: true, ports: [8080, 8443]}'
 ```
 
 ## Inspect a strange document
@@ -182,9 +180,21 @@ ysh --events config.yml
 ysh --ast config.yml
 ```
 
-Use the event stream to see what the parser recognized, then the AST to inspect resolved node identity, tags, anchors, aliases, and merges.
+Use `--events` to see what the parser recognized, then `--ast` to inspect resolved node identity, tags, anchors, aliases, and merges.
 
 ## Bound hostile input
+
+To bound an untrusted document with a fixed query, set explicit resource ceilings:
+
+```sh
+ysh \
+  --max-input-bytes 1048576 \
+  --max-nodes 20000 \
+  --max-depth 80 \
+  '.metadata.name' untrusted.yml
+```
+
+When a query itself is not fully trusted, also disable environment reads, query-selected file loads, and dynamic `eval`:
 
 ```sh
 ysh \
@@ -192,7 +202,9 @@ ysh \
   --max-nodes 20000 \
   --max-depth 80 \
   --security-disable-env-ops \
-  '.metadata.name' untrusted.yml
+  --security-disable-file-ops \
+  --security-disable-eval \
+  "$QUERY" untrusted.yml
 ```
 
-These are rejection ceilings, not tuning hints. Pick limits appropriate to the workload.
+These are rejection ceilings and capability switches, not a sandbox. See [security & limits](security.md) for defaults, environment variables, and trust boundaries.

@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="How an unreasonable Bash experiment grew a graph, a language, and careful YAML edits without growing out of one file.">
+  <meta name="description" content="How an old Bash experiment grew a node graph, a query language, and careful YAML edits without outgrowing one file.">
   <meta name="theme-color" content="#101410">
   <meta property="og:type" content="article">
   <meta property="og:title" content="The YAML parser that got out of hand · YAML.sh">
-  <meta property="og:description" content="How an unreasonable Bash experiment grew a graph, a language, and careful YAML edits without growing out of one file.">
+  <meta property="og:description" content="How an old Bash experiment grew a node graph, a query language, and careful YAML edits without outgrowing one file.">
   <meta property="og:url" content="https://yaml.azohra.com/story/">
   <meta property="og:image" content="https://yaml.azohra.com/og.png">
   <meta property="og:image:width" content="1200">
@@ -16,7 +16,7 @@
   <meta property="article:published_time" content="2026-08-02">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="The YAML parser that got out of hand · YAML.sh">
-  <meta name="twitter:description" content="An unreasonable shell experiment grew into an improbably capable YAML tool.">
+  <meta name="twitter:description" content="An unlikely shell experiment grew into an improbably capable YAML tool.">
   <meta name="twitter:image" content="https://yaml.azohra.com/og.png">
   <meta name="twitter:image:alt" content="YAML.sh — YAML in shell. No, really.">
   <link rel="canonical" href="https://yaml.azohra.com/story/">
@@ -50,11 +50,11 @@
     <header class="story-hero section-shell">
       <p class="eyebrow"><span class="status-dot" aria-hidden="true"></span> Field note · August 2, 2026</p>
       <h1>The YAML parser<br> that got <span>out of hand.</span></h1>
-      <p class="story-dek">How an unreasonable Bash experiment grew a graph, a language, and careful YAML edits without growing out of one file.</p>
+      <p class="story-dek">How an unreasonable Bash experiment grew a node graph, a query language, and careful YAML edits without outgrowing one file.</p>
       <div class="story-meta">
         <span>Justin Watts</span>
         <span aria-hidden="true">◆</span>
-        <span>7 minute read</span>
+        <span>5 minute read</span>
         <span aria-hidden="true">◆</span>
         <span>One POSIX shell file</span>
       </div>
@@ -64,16 +64,15 @@
       <article class="story-body">
         <div class="story-opening">
           <p>In 2018, I wrote a YAML parser in Bash. It was funny, it was useful, and at its centre sat a genuinely bad idea about parsing.</p>
-          <p>Frank Vumbaca helped turn the first experiment into something people could actually use. He added blocks, lists, stdin support, documentation, and years of patient fixes. Then the repository mostly sat still. It kept doing its small job while I went on to other things.</p>
+          <p>Frank Vumbaca helped turn the first experiment into something people could use. He added blocks, lists, stdin support, documentation, and years of patient fixes. Then the repository mostly sat still, doing its small job while I went on to other things.</p>
           <p>I came back eight years later intending to tidy it up and ship a respectable release. Then I asked a more dangerous question: if we were willing to break the CLI, how much better could this become?</p>
         </div>
 
         <section id="the-ceiling">
           <h2>The joke had a ceiling</h2>
-          <p>The original YAML.sh translated YAML into flattened paths and values. That was a sensible shape for shell scripts: easy to print, easy to grep, and just enough structure to query a configuration file.</p>
-          <p>It was also the ceiling. Once a mapping, sequence, alias, tag, or empty collection had been flattened, important relationships were gone. Every new feature had to reconstruct meaning the parser had already thrown away. Editing YAML without mangling it was almost impossible.</p>
-          <p>I asked whether there was a better parsing design I had missed. There was. The missing idea was not a smarter regular expression. It was an intermediate representation that respected YAML.</p>
-          <p>The answer was a node graph. Mappings remain mappings. Sequences remain ordered. Empty collections survive. Tags and source positions stay attached. Anchors and aliases can share identity. Queries and updates operate on nodes instead of guessing their way back from strings.</p>
+          <p>The original YAML.sh translated YAML into flattened paths and values. That was a sensible shape for shell scripts: easy to print, easy to grep, and enough structure to query a configuration file.</p>
+          <p>It was also the ceiling. Once a mapping, sequence, alias, tag, or empty collection had been flattened, important relationships were gone. Every new feature had to reconstruct meaning the parser had already thrown away, and editing YAML without mangling it was almost impossible.</p>
+          <p>The missing idea was an intermediate representation that respected YAML: a node graph. Mappings stay mappings, sequences stay ordered, and empty collections survive with their tags and source positions attached. Anchors and aliases share identity, so queries and updates work on nodes instead of guessing their way back from strings.</p>
           <figure class="story-code">
             <figcaption>The new shape</figcaption>
             <pre><code>YAML stream → node graph → expression stream → values / YAML</code></pre>
@@ -83,8 +82,8 @@
         <section id="give-yaml-a-shape">
           <h2>Give YAML a shape</h2>
           <p>That change broke the old CLI. I decided that was fine. Compatibility with a clever limitation was less valuable than making the premise useful.</p>
-          <p>We also stopped requiring Bash. The released program is one POSIX shell file with its AWK parser and evaluator embedded. The <code>.sh</code> name still fits: the shell owns the executable, arguments, files, and process behaviour; AWK does the work it is unusually good at. Calling it <code>yaml.awk</code> would describe an implementation detail while hiding the way people actually use it.</p>
-          <p>The goal became simple: make an improbably capable YAML tool in one readable shell executable. Give it a proper graph, a compact language, and edits that respect the file people wrote—without acquiring a language runtime, package manager, YAML library, or plugin system.</p>
+          <p>We also stopped requiring Bash. The released program is one POSIX shell file with its AWK parser and evaluator embedded. The <code>.sh</code> name still fits: the shell owns the executable, arguments, files, and process behaviour; AWK does the work it is unusually good at. Calling it <code>yaml.awk</code> would describe an implementation detail while hiding how people use it.</p>
+          <p>The goal was straightforward: make an improbably capable YAML tool in one readable shell executable, with a proper graph, a compact language, and edits that respect the file people wrote — without acquiring a language runtime, package manager, YAML library, or plugin system.</p>
           <blockquote>
             <p>“The point is to have fun.”</p>
           </blockquote>
@@ -92,36 +91,33 @@
 
         <section id="teach-it-to-change-things">
           <h2>Teach it to change things</h2>
-          <p>Once the graph existed, each idea made the next one possible. Traversal became an expression stream. Expressions became transformations. Variables, reducers, filters, merges, paths, metadata, and multi-file evaluation grew from the same small model.</p>
-          <p>Reading YAML is forgiving. Writing it is where tools reveal their manners. People leave comments, choose quotes, arrange keys, and use whitespace to make configuration legible. A semantically correct rewrite can still be a terrible edit.</p>
-          <p>So YAML.sh learned to track where nodes came from. Simple changes replace only the source they own, leaving comments, formatting, ordering, and unrelated text alone. <code>--diff</code> previews the result. <code>--preserve-only</code> refuses a change when that promise cannot be kept. Updating several files uses the same prepared results and rolls back if a write fails.</p>
+          <p>Once the graph existed, each layer built on the last. Traversal fed an expression stream, and expressions turned into transformations; variables, reducers, filters, merges, paths, metadata, and multi-file evaluation all grew from that same small model.</p>
+          <p>Reading YAML is forgiving. Writing it is where tools reveal their manners. People leave comments, choose quotes, arrange keys, and use whitespace to make configuration legible; a semantically correct rewrite can still be a terrible edit.</p>
+          <p>So YAML.sh learned to track where nodes came from. Simple changes replace only the source they own, leaving comments, formatting, ordering, and unrelated text alone. <code>--diff</code> previews the result, <code>--preserve-only</code> refuses a change when that promise cannot be kept, and multi-file updates use the same prepared results and roll back if a write fails.</p>
         </section>
 
         <section id="one-file-got-ambitious">
           <h2>One file got ambitious</h2>
           <p>The graph did not stop at YAML traversal. It became the shared shape for JSON Pointer and Patch, Merge Patch, a focused JSON Schema validator, and TOML, INI, and XML conversion. The query language picked up codecs, guarded local loads, reproducible shuffle, dynamic expressions, and access to source details such as comments and columns.</p>
           <p>None of that changed the delivery model. Download <code>ysh</code>, make it executable, and read it if you are curious. The shell handles arguments and files; the embedded AWK handles parsing and evaluation.</p>
-          <p>The restraint moved elsewhere: every supported behavior needed an exact example or test, and nearby unsupported syntax had to fail clearly instead of producing a plausible mistake. The YAML Test Suite and yq were useful external checks, but neither became the product definition.</p>
+          <p>The restraint moved elsewhere: every supported behaviour needed an exact example or test, and nearby unsupported syntax had to fail clearly instead of producing a plausible mistake. The YAML Test Suite and yq were useful external checks, though neither defined the product.</p>
         </section>
 
         <section id="second-act">
           <h2>A very fast second act</h2>
-          <p>The second act moved unusually quickly, because I was no longer working alone. With machine collaborators in the loop, a design question could become working code, meet the YAML Test Suite, expose the missing idea, and come back to the drawing board while the thought was still fresh. What used to take a weekend now took the length of a coffee.</p>
-          <p>Speed like that is dangerous in exactly one way: it will cheerfully automate sloppiness. So the rule became that nothing lands without a receipt — an exact test, an external oracle, a property that fails loudly. The interesting part was never code volume. It was learning how hard the one-file constraint could be pushed when the boring verification kept pace with the fun.</p>
+          <p>The second act moved unusually quickly because I was no longer working alone. With machine collaborators in the loop, a design question could turn into working code, meet the YAML Test Suite, expose the missing idea, and come back to the drawing board while the thought was still fresh. What used to take a weekend took the length of a coffee.</p>
+          <p>Speed like that is dangerous in one way: it will cheerfully automate sloppiness. So the rule became that nothing lands without a receipt — an exact test, an external oracle, a property that fails loudly. Once boring verification kept pace with the fun, the one-file constraint held much further than I expected.</p>
         </section>
 
         <section id="where-it-fits">
           <h2>Where it fits</h2>
-          <p>The unreasonable constraint eventually became a useful shape of its own.</p>
-          <p>YAML.sh is a serious YAML tool in a mischievous medium. It arrives as readable source, keeps the character of the file you wrote, previews its own changes, refuses formatting loss on demand, and treats a multi-file update as one careful transaction.</p>
-          <p>It fits when one readable file, careful edits, and a surprisingly deep language matter at the same time.</p>
+          <p>YAML.sh arrives as readable source, keeps the character of the file you wrote, previews its changes, refuses formatting loss on demand, and treats a multi-file update as one transaction. It works best when a portable file, careful edits, and a deep query language all matter at once.</p>
         </section>
 
         <section id="constraint">
           <h2>The constraint is the fun part</h2>
-          <p>YAML in shell still sounds like a bad idea. I like that. Good constraints create a shape you would not reach by chasing generality, and a little absurdity can provide enough energy to stay with the boring work that makes an idea dependable.</p>
-          <p>The premise survived the rewrite: one readable file, no extra language runtime, useful YAML work. Everything else was allowed to change.</p>
-          <p>The point was to have fun. The trick was refusing to use fun as an excuse to be sloppy.</p>
+          <p>YAML in shell still sounds like a bad idea, and I like that. Good constraints create a shape you would not reach by chasing generality, and a little absurdity supplies the energy to stick with the unglamorous work that makes a tool dependable.</p>
+          <p>The original premise survived the rewrite: one readable file, no extra runtime, useful YAML work. Everything else was allowed to change.</p>
         </section>
 
         <nav class="story-links" aria-label="Continue exploring YAML.sh">

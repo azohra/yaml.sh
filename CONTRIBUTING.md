@@ -27,16 +27,11 @@ Read [the design](DESIGN.md) first. It defines the product premise, invariants, 
 | Docs sources or generators | `mise run build`, `make docs-check` |
 
 Before merging runtime changes, use `mise run evidence` for the full measured
-battery: conformance
-against the pinned YAML, TOML, JSON Schema and JSON Patch corpora, differential
-agreement with a pinned yq, and the scale and benchmark budgets. It fetches those
-corpora itself. `mise run evidence:busybox` repeats the conformance, differential,
-and fuzz measurements with BusyBox AWK in Docker. The weekly job runs both verbs.
-
-CI's `Check` job requires successful runtime, documentation, and portability
-results. Use this stable result for branch protection.
-
-`mise run push` checks and publishes a clean feature branch for PR review.
+battery: conformance against the pinned YAML, TOML, JSON Schema, and JSON Patch
+corpora, differential agreement with a pinned yq, and the scale and benchmark
+budgets. It fetches those corpora itself. `mise run evidence:busybox` repeats
+the conformance, differential, and fuzz measurements with BusyBox AWK in Docker.
+The weekly job runs both verbs.
 
 ## Generated files
 
@@ -45,9 +40,7 @@ Edit the sources and run their build command:
 | Output | Source and command |
 | --- | --- |
 | `ysh` (ignored) | `src/ysh.sh`, `src/awk/*.awk`, and `src/diff.awk`; `make ysh` builds the development executable |
-| `.release/site/docs/` | `mise run build` renders the documentation Markdown; these outputs are not committed |
-| `.release/` (ignored) | Build output: the versioned executable, its checksum and the generated website |
-| `.release/site/` (ignored) | `mise run build [tag]` builds the executable and website together, including the deployable archive |
+| `.release/` (ignored) | `mise run build [tag]` builds the versioned executable (`.release/ysh`), its checksum (`.release/ysh.sha256`), and the generated website and rendered Markdown documentation in `.release/site/` |
 
 The PR title and body become the squash commit and supply the changelog.
 `mise run changelog` renders pending changes and release history.
