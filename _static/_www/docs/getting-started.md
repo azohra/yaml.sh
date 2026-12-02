@@ -72,7 +72,7 @@ printf '%s\n' 'answer: 42' | ysh '.answer'
 Print transformed YAML without changing the file:
 
 ```sh
-ysh -o=yaml '.release.channel = "stable"' config.yml
+ysh -o yaml '.release.channel = "stable"' config.yml
 ```
 
 Preview the exact in-place change:
@@ -87,14 +87,14 @@ Then write it:
 ysh -i '.release.channel = "stable"' config.yml
 ```
 
-Common edits retain comments and surrounding formatting. Add `--preserve-only` to fail rather than regenerate YAML when a change cannot be made safely in the original source. See [multiple documents and file edits](documents.md) for check mode, multi-file changes, and exact write guarantees.
+Common edits retain comments and surrounding formatting. Add `--preserve-only` to fail rather than regenerate YAML when a change cannot be made safely in the original source. See [editing files & documents](documents.md) for check mode, multi-file changes, and exact write guarantees.
 
 ## Build and convert
 
 Use `-n` to create a document without reading input:
 
 ```sh
-ysh -n -o=yaml '{name: "api", enabled: true}'
+ysh -n -o yaml '{name: "api", enabled: true}'
 ```
 
 Input can also be JSON, TOML, INI, or XML:
@@ -108,6 +108,7 @@ ysh -p xml -o json '.catalog.item' catalog.xml
 
 - [Copy a practical recipe](recipes.md)
 - [Learn the query language](queries.md)
-- [Edit documents and files safely](documents.md)
+- [Read the operator reference](operators.md)
+- [Edit files and documents safely](documents.md)
 - [Validate, patch, and convert configuration](contracts.md)
 - [See supported YAML syntax](yaml-support.md)

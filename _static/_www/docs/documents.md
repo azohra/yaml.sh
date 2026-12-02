@@ -1,6 +1,6 @@
 # Editing files & documents
 
-YAML.sh reads YAML streams, edits files without losing unrelated source text, and can prepare several file changes before writing any of them.
+YAML.sh reads YAML streams, edits files without losing unrelated source text, and prepares multi-file changes before writing any of them.
 
 ## YAML document streams
 
@@ -22,10 +22,10 @@ Anchors and tag handles are scoped to one document. Empty explicit documents are
 `split_doc` marks every selected result as a separate YAML document:
 
 ```sh
-ysh -o=yaml '.services[] | split_doc' config.yml
+ysh -o yaml '.services[] | split_doc' config.yml
 ```
 
-Multiple YAML results are always separated safely, so applying `split_doc` more than once does not change the output.
+Multiple YAML results are always separated with `---`, so applying `split_doc` more than once does not change the output.
 
 ## Preview and write an edit
 
@@ -37,7 +37,7 @@ ysh --check '.image.tag = "stable"' deploy.yml
 ysh -i '.image.tag = "stable"' deploy.yml
 ```
 
-`--diff` prints the exact candidate without writing. `--check` stays quiet and exits `0` when no change is needed, `1` when the file would change, and `2` for invalid input or an invalid query. `-i` writes the candidate.
+`--diff` writes nothing and prints unified diffs to stdout. `--check` writes nothing and omits diffs, printing a short change summary to stderr (suppressed under `--explain=json`). Both exit `0` when clean, `1` when files would change, and `2` on invalid input or an invalid query. `-i` writes the same prepared candidate.
 
 Evaluation finishes before YAML.sh prepares an edit. For supported changes, it rewrites only the source spans it owns:
 
@@ -50,7 +50,7 @@ Evaluation finishes before YAML.sh prepares an edit. For supported changes, it r
 | Block insert, append, delete, or reorder | Unchanged records and their attached comments |
 | Alias or merged value | Alias and merge occurrences; the owned anchor source is updated |
 
-Changed flow collections use stable formatting inside their span. A change without a safe source plan falls back to stable semantic YAML.
+Changed flow collections use stable formatting inside their span. A change without a safe source plan falls back to semantic YAML emission.
 
 Make preservation mandatory with `--preserve-only`:
 
@@ -71,7 +71,7 @@ ysh --diff '.image.tag = "stable"' services/*.yml
 ysh -i '.image.tag = "stable"' services/*.yml
 ```
 
-The query is compiled once. Every file is parsed from a snapshot, and every changed candidate is prepared before the first replacement. Files with no changes are left untouched.
+The query is compiled once. Every file is parsed from a snapshot, and every changed candidate is prepared before the first replacement. Unchanged files are left untouched.
 
 Before writing, YAML.sh verifies that live files still match the snapshots it evaluated. If a file changed during the run, the operation stops instead of overwriting it. Symlinks, duplicate paths, and names containing newlines are refused. Permissions are preserved.
 

@@ -44,7 +44,7 @@ interface influence and a differential oracle, not the product identity.
    Environment, local-file, and dynamic-expression access stays explicit and
    separately controllable.
 8. **Claims have exact evidence.** Counts are supporting measurements, never
-   substitutes for named behavior and expected outcomes.
+   substitutes for named behaviour and expected outcomes.
 9. **Compatibility describes versions.** Effort, speed, and ambition do not
    select a major version. Only a necessary break in the documented contract
    does.
@@ -66,7 +66,7 @@ Before adding or retaining a capability, ask:
 
 1. What concrete job becomes possible or safer?
 2. Does the graph provide a simpler implementation than a separate subsystem?
-3. Can the behavior be bounded, explained, and tested across supported AWKs?
+3. Can the behaviour be bounded, explained, and tested across supported AWKs?
 4. Does it strengthen YAML.sh's product, or merely reduce a comparison-table gap?
 5. Is its ongoing documentation, security, performance, and compatibility cost
    proportionate to its value?
@@ -137,12 +137,12 @@ Security documentation must distinguish:
 ## Evidence
 
 Every public capability maps to an exact fixture, assertion, property, or
-external oracle outcome. Generated variation may strengthen a behavior but does
+external oracle outcome. Generated variation may strengthen a behaviour but does
 not create a new capability count.
 
 Evidence has four tiers:
 
-1. fast behavioral and documentation checks on relevant changes;
+1. fast behavioural and documentation checks on relevant changes;
 2. cross-shell and cross-AWK portability;
 3. conformance, differential, preservation, fault, adversarial, and scale gates;
 4. release-candidate reproduction of the complete public contract.
@@ -167,7 +167,7 @@ not advance with every release.
 Compatible repairs, refactors, stricter handling outside the supported grammar,
 and additive capabilities remain minor releases. A major release requires a
 named incompatibility in documented CLI, query, output, YAML interpretation, or
-runtime behavior; compatibility fixtures; migration documentation; and a
+runtime behaviour; compatibility fixtures; migration documentation; and a
 release candidate.
 
 A release is complete only when source, generated artifact, installer, docs,

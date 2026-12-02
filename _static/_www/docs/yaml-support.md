@@ -19,7 +19,7 @@ YAML.sh accepts the syntax below. The parser boundaries section names nearby for
 - YAML double-quoted escapes, including `\x`, `\u`, and `\U` code points.
 - Multiline plain and quoted scalar folding.
 - Literal (`|`) and folded (`>`) block scalars.
-- Strip (`-`), clip, and keep (`+`) chomping behavior for common block scalars.
+- Strip (`-`), clip, and keep (`+`) chomping behaviour for common block scalars.
 - Explicit block-scalar indentation indicators from 1 through 9.
 - Lexical recognition of strings, nulls, booleans, binary/octal/decimal/hexadecimal integers, floats, and timestamps.
 
@@ -58,7 +58,7 @@ YAML version directives are validated but do not switch between complete YAML 1.
 - LF and CRLF input.
 - Multiple documents using `---` and `...`.
 - Empty explicit documents represented as null.
-- Exact source lines and columns for block and multiline flow values and keys; generated nodes report 0.
+- Exact source lines and columns for block and multiline flow values and keys; generated nodes report `0`.
 - Anchor, alias, tag, scalar/collection style, and value/key head, line, and foot comments available to queries and setters.
 
 ## Parser boundaries
@@ -67,9 +67,9 @@ YAML version directives are validated but do not switch between complete YAML 1.
 - Recursive alias graphs are rejected.
 - Anchor names may contain Unicode and punctuation except whitespace and flow delimiters.
 - Collection-valued mapping keys are rejected. Explicit scalar keys are supported.
-- Tags and anchors before scalar keys are accepted, but mapping keys remain text in the graph.
+- Tags and anchors before scalar keys are accepted, but mapping keys stay text in the graph.
 - Full YAML 1.1/1.2 schema resolution and application-specific construction are not implemented.
 
 Malformed directives, reserved indicators, malformed escapes, indentation errors, invalid aliases, invalid merge sources, duplicate keys, and unsupported complex keys fail before producing a document graph.
 
-Expression behavior belongs in the [query reference](queries.md); emitted YAML belongs in [output and metadata](output.md); edit preservation belongs in [documents and file edits](documents.md).
+Expression behaviour belongs in the [query language](queries.md); emitted YAML belongs in [output formats](output.md); edit preservation belongs in [editing files & documents](documents.md).

@@ -9,7 +9,9 @@ commands, access the network, load plugins, or construct application objects
 from YAML tags. YAML.sh is not a sandbox or a security boundary.
 
 For untrusted documents, use a fixed query and set `--max-input-bytes`,
-`--max-nodes`, and `--max-depth` for the host. For queries from another trust
+`--max-nodes`, and `--max-depth` for the host. Ambient `YSH_MAX_INPUT_BYTES`,
+`YSH_MAX_NODES`, and `YSH_MAX_DEPTH` environment variables set those default
+limits unless overridden on the command line. For queries from another trust
 boundary, disable every capability they do not need:
 
 ```sh

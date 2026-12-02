@@ -6,14 +6,14 @@ YAML.sh follows [Semantic Versioning 2.0.0](https://semver.org/). Versions descr
 
 The compatibility contract includes documented:
 
-- CLI arguments and exit behavior
+- CLI arguments and exit behaviour
 - queries and transformations
 - output values and formats
 - supported YAML interpretation
 - the one-file POSIX `/bin/sh` plus AWK reader runtime
 - the documented host file utilities used by file-edit modes
 
-Undocumented internals and rejected malformed or unsupported input are outside that contract. The machine-readable public contract owns capability status and evidence.
+Undocumented internals and rejected malformed or unsupported input are outside that contract. The machine-readable [public contract](test/public-contract.tsv) owns capability status and evidence.
 
 ## Choosing a release number
 
@@ -31,15 +31,15 @@ version calculation, including titles with a `!` marker. Tooling types
 (`build`, `chore`, `ci`, `docs`, `style`, `test`) receive that label
 automatically; other changes can be explicitly excluded too.
 
-For included changes, labels group features under Added and fixes under Fixed.
-Release Drafter resolves a breaking title to a major, `feat` to a minor, and
+For included changes, labels group features under Added and fixes under Fixed;
+release-drafter resolves a breaking title to a major, `feat` to a minor, and
 `fix` to a patch. Exclusion is decided first. The draft records what is
 unreleased and is where release notes are edited.
 
-A version names a change to the program. Publishing a draft whose `ysh` is
-byte-identical to the previous release fails and returns to draft; a change to
-the program needs a `feat` or `fix` title, and a site or documentation change
-deploys on merge without a version.
+A version names a change to the program. `mise run release` refuses to upload if
+`ysh` is byte-identical to the previous release; a change to the program needs a
+`feat` or `fix` title, whereas a site or documentation change deploys on merge
+without a version.
 
 PR checks build and test the proposed merge. Main requires passing checks against
 the current base before merging.
@@ -70,15 +70,18 @@ checks. The executable is smoke-tested, documentation is generated from
 Markdown, and the installer and homepage use that executable's version.
 Generated output is not committed.
 
-Every merge to main deploys the website, built for the latest published
-release, so documentation changes go live on merge and the installer always
-points at the current `ysh`.
+Every merge to `main` runs `mise run deploy`, which builds the website for the
+latest published release and fetches that release's `ysh.sha256` from GitHub
+Releases. Documentation changes go live on merge while `/install` stays pinned
+to the published release bytes.
 
-Publishing the draft creates the tag. That runs the Release workflow, which is
-`mise run release`: build `ysh` for the tag, refuse if it is byte-identical to
-the previous release, attach `ysh` and `ysh.sha256` to the release, deploy the
-website stamped with the new version, and open a pull request in
-homebrew-tools that moves the formula to the release, verified against the
-release's own checksum, using a token minted from the Bosun app. Assets appear
-a minute or two after publishing; if the build fails, the release returns to
-draft and its tag is removed, so the previous release stays latest.
+Publishing the draft creates the tag and runs the Release workflow
+(`mise run release`): refuse to upload if `ysh` is byte-identical to the
+previous release, build `ysh` for the tag, attach `ysh` and `ysh.sha256` to the
+release, deploy the website stamped with the new version, and open a pull
+request in `homebrew-tools` that moves the formula to the release (verified
+against the release's own checksum, using a token minted from the Bosun app).
+Assets appear a minute or two after publishing. If deploy or the Homebrew update
+fails after upload, the published release and tag are preserved — never
+retracted — so the failed destination can be retried with
+`mise run deploy -- <tag>` or `mise run homebrew:propose -- <tag>`.

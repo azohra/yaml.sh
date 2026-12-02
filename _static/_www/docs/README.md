@@ -8,32 +8,30 @@ ysh --preserve-only --diff '.theme = "midnight"' settings.yml
 ysh --schema settings.schema.json '.' settings.yml
 ```
 
-## Pick a task
+## Documentation map
 
-- [Install one file and run your first query](getting-started.md).
-- [Copy a working recipe for common tasks](recipes.md).
-- [Learn the query language](queries.md).
-- [Validate against a schema, apply a patch, or convert formats](contracts.md).
-- [Edit one file or many — preview first, write safely](documents.md).
-- [Choose the output format](output.md).
+- [Install & quick start](getting-started.md) — install the single file and run your first queries and edits.
+- [Recipes](recipes.md) — copyable commands for common configuration tasks.
+- [Query language](queries.md) — paths, streams, filters, construction, updates, codecs, and context.
+- [Operator reference](operators.md) — signatures, accepted inputs, and boundaries for every operator.
+- [Editing files & documents](documents.md) — document streams, previewing changes, preservation rules, and multi-file writes.
+- [Output formats](output.md) — value, JSON, YAML, TOML, INI, XML, metadata, AST, events, and `--explain`.
+- [Validate, patch & convert](contracts.md) — JSON Schema, RFC 6902 JSON Patch, RFC 7396 Merge Patch, and non-YAML formats.
+- [YAML support](yaml-support.md) — accepted YAML syntax, type resolution, and parser boundaries.
+- [yq compatibility](yq-compatibility.md) — what carries over from yq and where the two tools diverge.
+- [Security & limits](security.md) — resource ceilings, ambient environment variables, disable switches, and write behaviour.
+- [How it works](internals.md) — architecture from the shell launcher through the AWK graph and source-edit compiler.
+- [Development](development.md) — source layout, checks, and portability rules.
+- [Migration](migration.md) — moving scripts from the pre-v1 interface.
 
-## What it can do
+## Capabilities at a glance
 
-- **Query and transform.** Use paths, pipes, filters, reducers, construction, and updates across files and YAML documents.
-- **Edit carefully.** Preview changes with `--check` or `--diff`; use `--preserve-only` when comments and formatting must stay put.
-- **Validate, patch, and convert.** Apply JSON Schema, JSON Patch, and Merge Patch, or move between YAML, JSON, TOML, INI, and XML; expression codecs cover properties, CSV, and TSV.
-- **Inspect strange input.** View types, source locations, parser events, an AST, or an explanation of an edit.
+- **Query and transform.** Navigate paths, pipes, filters, reducers, construction, and updates across files and YAML documents.
+- **Edit carefully.** Preview changes with `--check` or `--diff`; add `--preserve-only` when comments and formatting must stay intact.
+- **Validate, patch, and convert.** Apply JSON Schema, JSON Patch, and Merge Patch, or convert between YAML, JSON, TOML, INI, and XML; expression codecs also cover properties, CSV, TSV, Base64, URI, and shell quoting.
+- **Inspect input.** Print node types, expanded tags, source lines, parser events, the AST, or a value-free explanation of an edit.
 
-The released `ysh` contains the complete shell launcher and AWK engine. Copy one file, read it, and run it without another language runtime.
-
-## What's supported — and what isn't
-
-- [YAML support](yaml-support.md) records accepted and rejected syntax.
-- [Queries](queries.md) defines the expression language.
-- [Validate, patch, and convert](contracts.md) defines schemas, patches, and non-YAML formats.
-- [Security and limits](security.md) explains optional capabilities, resource ceilings, and write behavior.
-
-Unsupported syntax fails clearly rather than returning a plausible result.
+Unsupported syntax fails with an error rather than returning a plausible guess.
 
 ## Open the hood
 
@@ -43,4 +41,4 @@ ysh --ast config.yml
 ysh --explain=json --diff '.image.tag = "stable"' services/*.yml 2>changes.jsonl
 ```
 
-The [internals guide](internals.md) follows a document through parsing, evaluation, output, and careful source edits. The [development guide](development.md) explains the codebase and test suite.
+Start with [how it works](internals.md) to trace a document through parsing, evaluation, output, and source edits.
