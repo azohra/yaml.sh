@@ -20,10 +20,8 @@ function trim_right_horizontal(value) {
     return value
 }
 
-function leading_horizontal_width(value,    copy) {
-    copy = value
-    sub(/[^ \t].*$/, "", copy)
-    return length(copy)
+function leading_horizontal_width(value) {
+    return match(value, /[^ \t]/) ? RSTART - 1 : length(value)
 }
 
 function trailing_backslash_count(value, position,    count) {
@@ -58,6 +56,17 @@ function base_integer(value, base,    result, i, char, digit) {
     return sprintf("%.0f", result)
 }
 
+function codec_slice_chunks_into(value, chunks, count,    len, half) {
+    len = length(value)
+    if (len <= 512) {
+        if (len > 0) chunks[++count] = value
+        return count
+    }
+    half = int(len / 2)
+    count = codec_slice_chunks_into(substr(value, 1, half), chunks, count)
+    return codec_slice_chunks_into(substr(value, half + 1), chunks, count)
+}
+
 function codec_join_chunks(chunks, count,    i, next_count) {
     if (count <= 0) {
         return ""
@@ -76,17 +85,19 @@ function codec_join_chunks(chunks, count,    i, next_count) {
     return chunks[1]
 }
 
-function json_escape(value,    result, i, char, byte) {
+function json_escape_chunk(value,    result, i, len, char, byte, mlen) {
     if (!index(value, "\\") && !index(value, "\"") && value !~ JSON_CTRL_RE &&
         !(has_nul_char && index(value, CHR_NUL)) &&
         (codec_toml_nul_marker == "" || !index(value, codec_toml_nul_marker))) {
         return value
     }
     result = ""
-    for (i = 1; i <= length(value); i++) {
-        if (codec_toml_nul_marker != "" && substr(value, i, length(codec_toml_nul_marker)) == codec_toml_nul_marker) {
+    len = length(value)
+    mlen = length(codec_toml_nul_marker)
+    for (i = 1; i <= len; i++) {
+        if (mlen > 0 && substr(value, i, mlen) == codec_toml_nul_marker) {
             result = result "\\u0000"
-            i += length(codec_toml_nul_marker) - 1
+            i += mlen - 1
             continue
         }
         char = substr(value, i, 1)
@@ -111,6 +122,38 @@ function json_escape(value,    result, i, char, byte) {
         }
     }
     return result
+}
+
+function json_escape(value,    chunks, count, i, pos, mlen, out, out_n, rest) {
+    if (!index(value, "\\") && !index(value, "\"") && value !~ JSON_CTRL_RE &&
+        !(has_nul_char && index(value, CHR_NUL)) &&
+        (codec_toml_nul_marker == "" || !index(value, codec_toml_nul_marker))) {
+        return value
+    }
+    if (length(value) <= 512) {
+        return json_escape_chunk(value)
+    }
+    if (codec_toml_nul_marker != "" && index(value, codec_toml_nul_marker)) {
+        mlen = length(codec_toml_nul_marker)
+        rest = value
+        out_n = 0
+        while ((pos = index(rest, codec_toml_nul_marker)) > 0) {
+            if (pos > 1) {
+                out[++out_n] = json_escape(substr(rest, 1, pos - 1))
+            }
+            out[++out_n] = "\\u0000"
+            rest = substr(rest, pos + mlen)
+        }
+        if (rest != "") {
+            out[++out_n] = json_escape(rest)
+        }
+        return codec_join_chunks(out, out_n)
+    }
+    count = codec_slice_chunks_into(value, chunks, 0)
+    for (i = 1; i <= count; i++) {
+        chunks[i] = json_escape_chunk(chunks[i])
+    }
+    return codec_join_chunks(chunks, count)
 }
 
 function json_quote(value) {

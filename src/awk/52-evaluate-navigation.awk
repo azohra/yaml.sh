@@ -363,9 +363,32 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
         return output
     }
     if (kind == "select") {
+        property_expression = expression_left[expression]
+        if (expression_kind[property_expression] == "key" &&
+            expression_kind[expression_left[property_expression]] == "identity" &&
+            !expression_optional[property_expression]) {
+            key = expression_value[property_expression]
+            for (i = 1; i <= expression_stream_count[input]; i++) {
+                node = expression_stream_node[input, i]
+                resolved = has_any_alias ? resolve_alias(node) : node
+                if (node_kind[resolved] == "mapping") {
+                    if ((resolved SUBSEP key) in mapping_direct) child = mapping_direct[resolved, key]
+                    else if (has_any_merge && (resolved in mapping_has_merge)) child = mapping_lookup(resolved, key)
+                    else child = 0
+                    if (child) {
+                        if (has_any_alias) child = resolve_alias(child)
+                        if (node_kind[child] != "scalar" ||
+                            (node_type[child] != "null" && !(node_type[child] == "bool" && (node_value[child] == "false" || tolower(node_value[child]) == "false")))) {
+                            expression_stream_node[output, ++expression_stream_count[output]] = node
+                        }
+                    }
+                }
+            }
+            return output
+        }
         for (i = 1; i <= expression_stream_count[input]; i++) {
             node = expression_stream_node[input, i]
-            if (expression_predicate_matches(expression_left[expression], node)) {
+            if (expression_predicate_matches(property_expression, node)) {
                 expression_stream_push(output, node)
             }
         }

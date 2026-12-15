@@ -1,4 +1,8 @@
 function expression_evaluate_base(kind, expression, input,    output, middle, left_stream, right_stream, single, node, child, i, j, collection, key, argument_stream, argument, result_node, variable, previous, had, accumulator, update_stream, partial_count, next_count, partial, partials, nexts) {
+    if (kind == "pipe") {
+        middle = expression_evaluate(expression_left[expression], input)
+        return expression_evaluate(expression_right[expression], middle)
+    }
     output = expression_stream_new()
     if (kind == "identity") {
         expression_stream_append(output, input)

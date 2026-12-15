@@ -1497,7 +1497,7 @@ testResourceLimits() {
     assertNotEquals 0 $?
     assertContains "$result" "input size limit exceeded"
 
-    result=$(printf '%s\n' 'key: value' | ./ysh --max-nodes 2 --json '.' 2>&1)
+    result=$(printf '%s\n' 'key: value' | ./ysh --max-nodes 1 --json '.' 2>&1)
     assertNotEquals 0 $?
     assertContains "$result" "node limit exceeded"
 
@@ -2016,6 +2016,65 @@ testEngineNumericSortCodecsAndEditRegressions() {
     assertEquals '[1,true]' "$(printf '[1, 1.0, true, True]\n' | ./ysh --json 'unique')"
 
     rm -f "$bleed_f1" "$bleed_f2" "$preserve_file" "$eol_add_in" "$eol_rm_old" "$eol_rm_new"
+}
+
+testFastPathAndChunkBoundaryRegressions() {
+    # Fast-path lines transitioning into slow-path constructs: multiline plain continuation,
+    # double-quoted values containing colons/hashes, duplicate key rejection, and bad indentation.
+    assertEquals 'hello world' \
+        "$(printf 'items:\n  - name: hello\n      world\n' | ./ysh '.items[0].name')"
+    assertEquals 'a: b # not comment' \
+        "$(printf 'items:\n  - note: "a: b # not comment"\n    count: 2\n' | ./ysh '.items[0].note')"
+    assertEquals 'double' \
+        "$(printf 'items:\n  - note: "a: b # not comment"\n' | ./ysh '.items[0].note | style')"
+    assertEquals '"a: b # not comment"' \
+        "$(printf 'items:\n  - note: "a: b # not comment"\n' | ./ysh --unwrap-scalar=false '.items[0].note')"
+    assertNotEquals 0 "$(printf 'items:\n  - name: one\n    name: two\n' | ./ysh '.items' >/dev/null 2>&1; printf '%s' $?)"
+    assertNotEquals 0 "$(printf 'items:\n  - name: one\n   bad: two\n' | ./ysh '.items' >/dev/null 2>&1; printf '%s' $?)"
+
+    # Chunk-boundary (>512 bytes) escapes, surrogates, entities, comments, quotes, and CSV fields.
+    pad509=$(awk 'BEGIN { s = ""; for (i = 0; i < 509; i++) s = s "a"; printf "%s", s }')
+    json_boundary_file=$SHUNIT_TMPDIR/chunk-boundary.json
+    printf '{"s":"%s\\uD83D\\uDE00\\n%s\\t\\"ok\\"","a":"%s\\u0041%s","n":1234567890}\n' "$pad509" "$pad509" "$pad509" "$pad509" > "$json_boundary_file"
+    assertContains "$(./ysh -p json '.s' "$json_boundary_file")" "$(printf '\360\237\230\200')"
+    assertContains "$(./ysh -p json '.s' "$json_boundary_file")" '"ok"'
+    assertEquals '1019' "$(./ysh -p json '.a | length' "$json_boundary_file")"
+    assertEquals '1234567890' "$(./ysh -p json '.n' "$json_boundary_file")"
+
+    # Chunk-boundary XML entity (&amp;) and comment (-->) straddling 512 bytes.
+    xml_boundary_file=$SHUNIT_TMPDIR/chunk-boundary.xml
+    printf '<root><!-- %s--><a>%s&amp;%s</a></root>\n' "$pad509" "$pad509" "$pad509" > "$xml_boundary_file"
+    assertEquals '1019' "$(./ysh -p xml '.root.a | length' "$xml_boundary_file")"
+    assertContains "$(./ysh -p xml '.root.a' "$xml_boundary_file")" 'a&a'
+
+    # Chunk-boundary CSV doubled quote and CRLF straddling 512 bytes.
+    csv_boundary_file=$SHUNIT_TMPDIR/chunk-boundary.csv
+    printf 'k,v\r\n1,"%s""%s"\r\n2,tail\r\n' "$pad509" "$pad509" > "$csv_boundary_file"
+    assertEquals '1019' "$(./ysh -n "load_str(\"$csv_boundary_file\") | @csvd | .[0].v | length")"
+    assertEquals 'tail' "$(./ysh -n "load_str(\"$csv_boundary_file\") | @csvd | .[1].v")"
+
+    # Chunk-boundary multiline flow (>1 KB) with comments and exact line/column preservation.
+    mflow_file=$SHUNIT_TMPDIR/chunk-boundary-flow.yml
+    {
+        printf 'items: [\n'
+        printf '  "%s",\n' "$pad509"
+        printf '  # second comment\n'
+        printf '  "%s",\n' "$pad509"
+        printf '  {key: "last"}\n'
+        printf ']\n'
+    } > "$mflow_file"
+    assertEquals '3' "$(./ysh '.items | length' "$mflow_file")"
+    assertEquals '5' "$(./ysh '.items[2].key | line' "$mflow_file")"
+    assertEquals 'second comment' "$(./ysh '.items[1] | head_comment' "$mflow_file")"
+
+    # Chunk-boundary double-quoted YAML escape and base64/URI round-trip >1 KB.
+    dq_file=$SHUNIT_TMPDIR/chunk-boundary-dq.yml
+    printf 'text: "%s\\n%s\\u0041"\n' "$pad509" "$pad509" > "$dq_file"
+    assertEquals '1020' "$(./ysh '.text | length' "$dq_file")"
+    assertEquals '1020' "$(./ysh '.text | @base64 | @base64d | length' "$dq_file")"
+    assertEquals '1020' "$(./ysh '.text | @uri | @urid | length' "$dq_file")"
+
+    rm -f "$json_boundary_file" "$xml_boundary_file" "$csv_boundary_file" "$mflow_file" "$dq_file"
 }
 
 testRunsWithPosixShell() {

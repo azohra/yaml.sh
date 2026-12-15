@@ -6,8 +6,7 @@ function finalize_nodes(start_pending,    i, node) {
         node = pending_nodes[i]
         if (node_kind[node] == "pending") {
             node_kind[node] = "scalar"
-            node_value[node] = ""
-            node_type[node] = node_tag[node] == "tag:yaml.org,2002:str" ? "string" : "null"
+            node_type[node] = node_tag_of(node) == "tag:yaml.org,2002:str" ? "string" : "null"
         }
         delete pending_nodes[i]
     }
@@ -15,6 +14,9 @@ function finalize_nodes(start_pending,    i, node) {
 }
 
 function resolve_alias(node,    hops) {
+    if (!has_any_alias) {
+        return node
+    }
     while (node_kind[node] == "alias") {
         if (++hops > node_count) {
             fail("recursive alias chain at node " node)
@@ -36,7 +38,7 @@ function validate_aliases(start_alias,    i, node, parent) {
         parent = node_parent_of(node)
         while (parent) {
             if (parent == alias_target[node]) {
-                fail("recursive alias *" node_value[node] " on line " node_line[node])
+                fail("recursive alias *" node_value[node] " on line " ((node in node_line) ? node_line[node] : 0))
             }
             parent = node_parent_of(parent)
         }
@@ -70,7 +72,7 @@ function validate_merges(start_merge,    m, node, i) {
         }
         for (i = 1; i <= mapping_count[node]; i++) {
             if ((node SUBSEP i) in mapping_merge) {
-                validate_merge_source(mapping_child[node, i], node_line[mapping_child[node, i]])
+                validate_merge_source(mapping_child[node, i], (mapping_child[node, i] in node_line) ? node_line[mapping_child[node, i]] : 0)
             }
         }
     }

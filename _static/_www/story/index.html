@@ -54,7 +54,7 @@
       <div class="story-meta">
         <span>Justin Watts</span>
         <span aria-hidden="true">◆</span>
-        <span>5 minute read</span>
+        <span>6 minute read</span>
         <span aria-hidden="true">◆</span>
         <span>One POSIX shell file</span>
       </div>
@@ -109,6 +109,14 @@
           <p>Speed like that is dangerous in one way: it will cheerfully automate sloppiness. So the rule became that nothing lands without a receipt — an exact test, an external oracle, a property that fails loudly. Once boring verification kept pace with the fun, the one-file constraint held much further than I expected.</p>
         </section>
 
+        <section id="teach-awk-to-run">
+          <h2>Teach AWK to run</h2>
+          <p>Once YAML.sh handled real configurations cleanly, the easy excuse was sitting right there: it is AWK, of course a large file takes half a second. Then a friend looked under the hood and told me there was roughly an order of magnitude left on the table.</p>
+          <p>Measuring proved them right. Most of the time on an ordinary YAML file went to ceremony the line never needed: allocating a throwaway scalar node for every mapping key, scanning open indentation levels in a loop, writing empty tags and anchors into parallel arrays, and spinning up a fresh stream for every item inside <code>map(...)</code>. Worse, macOS’s built-in AWK (<code>one-true-awk</code>) walks from byte one on every <code>substr(s, i, 1)</code> call. A polite character loop over a 280 KB JSON payload turns quadratic, and re-scanning a growing multiline flow collection line by line turns cubic.</p>
+          <p>Fixing both stayed inside the same portable AWK rules. Plain and simple quoted block lines got a fast scanner backed by an explicit indentation stack. The graph went sparse and stopped storing positions, styles, or scalar parent pointers unless the query or edit asked for them. Distributive <code>map(...)</code> pipelines started processing whole streams in one pass, and every long-string codec, flow parser, and emitter switched to 512-byte sliding windows and pairwise chunk joining.</p>
+          <p>The result surprised even me. A 5,000-item YAML filter dropped from half a second to under a tenth of a second on macOS AWK (and 45 ms on Linux <code>mawk</code>); 125,000 nodes ran more than six times faster in less than two-fifths of the memory; JSON input ran twenty-four times faster; and 1,000-item multiline flow collections that used to stall past twenty seconds finished in about 125 milliseconds — while every YAML Test Suite fixture and every yq differential check kept returning the exact same bytes.</p>
+        </section>
+
         <section id="where-it-fits">
           <h2>Where it fits</h2>
           <p>YAML.sh arrives as readable source, keeps the character of the file you wrote, previews its changes, refuses formatting loss on demand, and treats a multi-file update as one transaction. It works best when a portable file, careful edits, and a deep query language all matter at once.</p>
@@ -138,6 +146,7 @@
             <li><a href="#teach-it-to-change-things">Teach it to change things</a></li>
             <li><a href="#one-file-got-ambitious">One file got ambitious</a></li>
             <li><a href="#second-act">A very fast second act</a></li>
+            <li><a href="#teach-awk-to-run">Teach AWK to run</a></li>
             <li><a href="#where-it-fits">Where it fits</a></li>
             <li><a href="#constraint">The constraint is the fun part</a></li>
           </ol>

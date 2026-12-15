@@ -88,7 +88,7 @@ function emit_json(node,    resolved, stack_key, i, collection, key, child) {
         printf "]"
     } else if (node_kind[resolved] == "mapping") {
         printf "{"
-        if (!(resolved in mapping_has_merge)) {
+        if (!has_any_merge || !(resolved in mapping_has_merge)) {
             for (i = 1; i <= mapping_count[resolved]; i++) {
                 if (i > 1) {
                     printf ","
@@ -115,7 +115,7 @@ function emit_json(node,    resolved, stack_key, i, collection, key, child) {
     delete json_stack[stack_key]
 }
 
-function json_compact_text(node,    resolved, stack_key, result, i, collection, key) {
+function json_compact_text(node,    resolved, stack_key, result, i, collection, key, chunks, cc) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "scalar") {
         return json_scalar_text(resolved)
@@ -126,8 +126,16 @@ function json_compact_text(node,    resolved, stack_key, result, i, collection, 
     }
     json_stack[stack_key] = 1
     if (node_kind[resolved] == "sequence") {
+        cc = sequence_count[resolved]
+        if (cc > 64) {
+            for (i = 1; i <= cc; i++) {
+                chunks[i] = (i > 1 ? "," : "") json_compact_text(sequence_child[resolved, i])
+            }
+            delete json_stack[stack_key]
+            return "[" codec_join_chunks(chunks, cc) "]"
+        }
         result = "["
-        for (i = 1; i <= sequence_count[resolved]; i++) {
+        for (i = 1; i <= cc; i++) {
             if (i > 1) {
                 result = result ","
             }
@@ -136,9 +144,17 @@ function json_compact_text(node,    resolved, stack_key, result, i, collection, 
         delete json_stack[stack_key]
         return result "]"
     }
-    result = "{"
-    if (!(resolved in mapping_has_merge)) {
-        for (i = 1; i <= mapping_count[resolved]; i++) {
+    if (!has_any_merge || !(resolved in mapping_has_merge)) {
+        cc = mapping_count[resolved]
+        if (cc > 64) {
+            for (i = 1; i <= cc; i++) {
+                chunks[i] = (i > 1 ? "," : "") json_quote(mapping_key[resolved, i]) ":" json_compact_text(mapping_child[resolved, i])
+            }
+            delete json_stack[stack_key]
+            return "{" codec_join_chunks(chunks, cc) "}"
+        }
+        result = "{"
+        for (i = 1; i <= cc; i++) {
             if (i > 1) {
                 result = result ","
             }
@@ -146,7 +162,17 @@ function json_compact_text(node,    resolved, stack_key, result, i, collection, 
         }
     } else {
         collection = mapping_key_set(resolved)
-        for (i = 1; i <= collection_count[collection]; i++) {
+        cc = collection_count[collection]
+        if (cc > 64) {
+            for (i = 1; i <= cc; i++) {
+                key = collection_key[collection, i]
+                chunks[i] = (i > 1 ? "," : "") json_quote(key) ":" json_compact_text(mapping_lookup(resolved, key))
+            }
+            delete json_stack[stack_key]
+            return "{" codec_join_chunks(chunks, cc) "}"
+        }
+        result = "{"
+        for (i = 1; i <= cc; i++) {
             key = collection_key[collection, i]
             if (i > 1) {
                 result = result ","
@@ -158,7 +184,7 @@ function json_compact_text(node,    resolved, stack_key, result, i, collection, 
     return result "}"
 }
 
-function json_pretty_text(node, step, level,    resolved, stack_key, result, i, collection, key, child_indent, prefix) {
+function json_pretty_text(node, step, level,    resolved, stack_key, result, i, collection, key, child_indent, prefix, chunks, cc) {
     if (step <= 0) return json_compact_text(node)
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "scalar") return json_scalar_text(resolved)
@@ -170,25 +196,41 @@ function json_pretty_text(node, step, level,    resolved, stack_key, result, i, 
     child_indent = yaml_spaces((level + 1) * step)
     prefix = yaml_spaces(level * step)
     if (node_kind[resolved] == "sequence") {
-        if (!sequence_count[resolved]) {
+        cc = sequence_count[resolved]
+        if (!cc) {
             delete json_stack[stack_key]
             return "[]"
         }
+        if (cc > 64) {
+            for (i = 1; i <= cc; i++) {
+                chunks[i] = (i > 1 ? ",\n" : "") child_indent json_pretty_text(sequence_child[resolved, i], step, level + 1)
+            }
+            delete json_stack[stack_key]
+            return "[\n" codec_join_chunks(chunks, cc) "\n" prefix "]"
+        }
         result = "[\n"
-        for (i = 1; i <= sequence_count[resolved]; i++) {
+        for (i = 1; i <= cc; i++) {
             if (i > 1) result = result ",\n"
             result = result child_indent json_pretty_text(sequence_child[resolved, i], step, level + 1)
         }
         delete json_stack[stack_key]
         return result "\n" prefix "]"
     }
-    if (!(resolved in mapping_has_merge)) {
-        if (!mapping_count[resolved]) {
+    if (!has_any_merge || !(resolved in mapping_has_merge)) {
+        cc = mapping_count[resolved]
+        if (!cc) {
             delete json_stack[stack_key]
             return "{}"
         }
+        if (cc > 64) {
+            for (i = 1; i <= cc; i++) {
+                chunks[i] = (i > 1 ? ",\n" : "") child_indent json_quote(mapping_key[resolved, i]) ": " json_pretty_text(mapping_child[resolved, i], step, level + 1)
+            }
+            delete json_stack[stack_key]
+            return "{\n" codec_join_chunks(chunks, cc) "\n" prefix "}"
+        }
         result = "{\n"
-        for (i = 1; i <= mapping_count[resolved]; i++) {
+        for (i = 1; i <= cc; i++) {
             if (i > 1) result = result ",\n"
             result = result child_indent json_quote(mapping_key[resolved, i]) ": " json_pretty_text(mapping_child[resolved, i], step, level + 1)
         }
@@ -196,12 +238,21 @@ function json_pretty_text(node, step, level,    resolved, stack_key, result, i, 
         return result "\n" prefix "}"
     }
     collection = mapping_key_set(resolved)
-    if (!collection_count[collection]) {
+    cc = collection_count[collection]
+    if (!cc) {
         delete json_stack[stack_key]
         return "{}"
     }
+    if (cc > 64) {
+        for (i = 1; i <= cc; i++) {
+            key = collection_key[collection, i]
+            chunks[i] = (i > 1 ? ",\n" : "") child_indent json_quote(key) ": " json_pretty_text(mapping_lookup(resolved, key), step, level + 1)
+        }
+        delete json_stack[stack_key]
+        return "{\n" codec_join_chunks(chunks, cc) "\n" prefix "}"
+    }
     result = "{\n"
-    for (i = 1; i <= collection_count[collection]; i++) {
+    for (i = 1; i <= cc; i++) {
         key = collection_key[collection, i]
         if (i > 1) result = result ",\n"
         result = result child_indent json_quote(key) ": " json_pretty_text(mapping_lookup(resolved, key), step, level + 1)
@@ -233,9 +284,9 @@ function yaml_spaces(indent,    result, n) {
     return result
 }
 
-function yaml_properties(node,    result, tag) {
+function yaml_properties(node,    result, tag, anchor) {
     result = ""
-    tag = node_tag[node]
+    tag = node_tag_of(node)
     if (tag != "") {
         if (tag ~ /^tag:yaml.org,2002:/) {
             tag = "!!" substr(tag, length("tag:yaml.org,2002:") + 1)
@@ -244,11 +295,12 @@ function yaml_properties(node,    result, tag) {
         }
         result = tag
     }
-    if (node_anchor[node] != "") {
+    anchor = node_anchor_of(node)
+    if (anchor != "") {
         if (result != "") {
             result = result " "
         }
-        result = result "&" node_anchor[node]
+        result = result "&" anchor
     }
     return result
 }
@@ -257,11 +309,11 @@ function yaml_key_text(key) {
     return presentation_plain_safe(key) ? key : json_quote(key)
 }
 
-function yaml_scalar_text(node,    value, properties, lowered, quote) {
+function yaml_scalar_text(node,    value, properties, lowered, quote, style) {
     if (node_kind[node] == "alias") {
         return "*" node_value[node]
     }
-    properties = yaml_properties(node)
+    properties = (has_any_tag || has_any_anchor) ? yaml_properties(node) : ""
     if (properties != "") {
         properties = properties " "
     }
@@ -278,12 +330,13 @@ function yaml_scalar_text(node,    value, properties, lowered, quote) {
     if (node_type[node] == "int" || node_type[node] == "float" || node_type[node] == "timestamp") {
         return properties value
     }
-    if (node_style[node] == "single") {
+    style = node_style_of(node)
+    if (style == "single") {
         quote = SQ
         gsub(quote, quote quote, value)
         return properties quote value quote
     }
-    if ((node_style[node] == "plain" || node_style[node] == "") && presentation_plain_safe(value)) {
+    if ((style == "plain" || style == "") && presentation_plain_safe(value)) {
         return properties value
     }
     return properties json_quote(value)
@@ -295,12 +348,12 @@ function yaml_block_indicator(node,    value, trailing) {
     while (length(value) > trailing && substr(value, length(value) - trailing, 1) == "\n") {
         trailing++
     }
-    return (node_style[node] == "folded" ? ">" : "|") (trailing == 0 ? "-" : (trailing == 1 ? "" : "+"))
+    return (node_style_of(node) == "folded" ? ">" : "|") (trailing == 0 ? "-" : (trailing == 1 ? "" : "+"))
 }
 
 function emit_yaml_block_scalar(node, indent,    value, folded, prefix, count, lines, i) {
     value = node_value[node]
-    folded = node_style[node] == "folded"
+    folded = node_style_of(node) == "folded"
     prefix = yaml_spaces(indent)
     count = split(value, lines, "\n")
     for (i = 1; i < count; i++) {
@@ -316,7 +369,7 @@ function emit_yaml_block_scalar(node, indent,    value, folded, prefix, count, l
 
 function yaml_block_scalar_text(node, indent,    value, folded, prefix, count, lines, i, result) {
     value = node_value[node]
-    folded = node_style[node] == "folded"
+    folded = node_style_of(node) == "folded"
     prefix = yaml_spaces(indent)
     count = split(value, lines, "\n")
     result = ""
@@ -344,7 +397,7 @@ function yaml_flow_node(node,    result, i, key, has_merge) {
         }
         return result "]"
     }
-    has_merge = (node in mapping_has_merge)
+    has_merge = has_any_merge && (node in mapping_has_merge)
     result = "{"
     for (i = 1; i <= mapping_count[node]; i++) {
         if (i > 1) result = result ", "
@@ -355,11 +408,11 @@ function yaml_flow_node(node,    result, i, key, has_merge) {
 }
 
 function yaml_line_comment(node) {
-    return (node in node_line_comment) && node_line_comment[node] != "" ? " # " node_line_comment[node] : ""
+    return (has_any_comment && (node in node_line_comment) && node_line_comment[node] != "") ? " # " node_line_comment[node] : ""
 }
 
 function yaml_mapping_line_comment(node) {
-    return (node in node_key_line_comment) && node_key_line_comment[node] != "" ? " # " node_key_line_comment[node] : yaml_line_comment(node)
+    return (has_any_comment && (node in node_key_line_comment) && node_key_line_comment[node] != "") ? " # " node_key_line_comment[node] : yaml_line_comment(node)
 }
 
 function emit_yaml_comment(value, indent,    count, i, lines, separator) {
@@ -376,7 +429,7 @@ function yaml_inline_node(node,    properties) {
     if (node_kind[node] == "scalar" || node_kind[node] == "alias") {
         return yaml_scalar_text(node)
     }
-    properties = yaml_properties(node)
+    properties = (has_any_tag || has_any_anchor) ? yaml_properties(node) : ""
     if (properties != "") {
         properties = properties " "
     }
@@ -386,61 +439,59 @@ function yaml_inline_node(node,    properties) {
     if (node_kind[node] == "sequence" && sequence_count[node] == 0) {
         return properties "[]"
     }
-    if (node_style[node] == "flow") {
+    if (node_style_of(node) == "flow") {
         return properties yaml_flow_node(node)
     }
     return ""
 }
 
-function yaml_collection_text(node, indent, step,    i, child, inline, properties, key, prefix, result, has_merge, body) {
+function yaml_collection_text(node, indent, step,    i, child, inline, properties, key, prefix, result, has_merge, body, chunks, cc) {
     prefix = yaml_spaces(indent)
-    result = ""
+    cc = 0
     if (node_kind[node] == "mapping") {
-        has_merge = (node in mapping_has_merge)
+        has_merge = has_any_merge && (node in mapping_has_merge)
         for (i = 1; i <= mapping_count[node]; i++) {
             key = mapping_key[node, i]
             child = mapping_child[node, i]
-            if (result != "") result = result "\n"
             key = (has_merge && ((node SUBSEP i) in mapping_merge)) ? "<<" : yaml_key_text(key)
-            if (node_kind[child] == "scalar" && (node_style[child] == "literal" || node_style[child] == "folded")) {
+            if (has_any_style && node_kind[child] == "scalar" && (node_style_of(child) == "literal" || node_style_of(child) == "folded")) {
                 properties = yaml_properties(child)
                 body = yaml_block_scalar_text(child, indent + step)
-                result = result prefix key ": " (properties == "" ? "" : properties " ") yaml_block_indicator(child) (body == "" ? "" : "\n" body)
+                chunks[++cc] = (i > 1 ? "\n" : "") prefix key ": " (properties == "" ? "" : properties " ") yaml_block_indicator(child) (body == "" ? "" : "\n" body)
                 continue
             }
             inline = yaml_inline_node(child)
             if (inline != "") {
-                result = result prefix key ": " inline
+                chunks[++cc] = (i > 1 ? "\n" : "") prefix key ": " inline
             } else {
                 properties = yaml_properties(child)
-                result = result prefix key ":" (properties == "" ? "" : " " properties) "\n" yaml_collection_text(child, indent + step, step)
+                chunks[++cc] = (i > 1 ? "\n" : "") prefix key ":" (properties == "" ? "" : " " properties) "\n" yaml_collection_text(child, indent + step, step)
             }
         }
-        return result
+        return codec_join_chunks(chunks, cc)
     }
     for (i = 1; i <= sequence_count[node]; i++) {
         child = sequence_child[node, i]
-        if (result != "") result = result "\n"
-        if (node_kind[child] == "scalar" && (node_style[child] == "literal" || node_style[child] == "folded")) {
+        if (has_any_style && node_kind[child] == "scalar" && (node_style_of(child) == "literal" || node_style_of(child) == "folded")) {
             properties = yaml_properties(child)
             body = yaml_block_scalar_text(child, indent + step)
-            result = result prefix "- " (properties == "" ? "" : properties " ") yaml_block_indicator(child) (body == "" ? "" : "\n" body)
+            chunks[++cc] = (i > 1 ? "\n" : "") prefix "- " (properties == "" ? "" : properties " ") yaml_block_indicator(child) (body == "" ? "" : "\n" body)
             continue
         }
         inline = yaml_inline_node(child)
         if (inline != "") {
-            result = result prefix "- " inline
+            chunks[++cc] = (i > 1 ? "\n" : "") prefix "- " inline
         } else {
             properties = yaml_properties(child)
-            result = result prefix "-" (properties == "" ? "" : " " properties) "\n" yaml_collection_text(child, indent + step, step)
+            chunks[++cc] = (i > 1 ? "\n" : "") prefix "-" (properties == "" ? "" : " " properties) "\n" yaml_collection_text(child, indent + step, step)
         }
     }
-    return result
+    return codec_join_chunks(chunks, cc)
 }
 
 function yaml_node_text(node, indent, step,    inline, properties, body) {
     if (step == "") step = yaml_indent
-    if (node_kind[node] == "scalar" && (node_style[node] == "literal" || node_style[node] == "folded")) {
+    if (has_any_style && node_kind[node] == "scalar" && (node_style_of(node) == "literal" || node_style_of(node) == "folded")) {
         properties = yaml_properties(node)
         body = yaml_block_scalar_text(node, indent + step)
         return (properties == "" ? "" : properties " ") yaml_block_indicator(node) (body == "" ? "" : "\n" body)
@@ -457,7 +508,7 @@ function yaml_node_text(node, indent, step,    inline, properties, body) {
 function emit_yaml_collection(node, indent,    i, child, inline, properties, key, has_merge, prefix) {
     prefix = yaml_spaces(indent)
     if (node_kind[node] == "mapping") {
-        has_merge = (node in mapping_has_merge)
+        has_merge = has_any_merge && (node in mapping_has_merge)
         for (i = 1; i <= mapping_count[node]; i++) {
             key = mapping_key[node, i]
             child = mapping_child[node, i]
@@ -467,7 +518,7 @@ function emit_yaml_collection(node, indent,    i, child, inline, properties, key
             } else {
                 printf "%s%s:", prefix, yaml_key_text(key)
             }
-            if (node_kind[child] == "scalar" && (node_style[child] == "literal" || node_style[child] == "folded")) {
+            if (has_any_style && node_kind[child] == "scalar" && (node_style_of(child) == "literal" || node_style_of(child) == "folded")) {
                 properties = yaml_properties(child)
                 printf " %s%s%s\n", (properties == "" ? "" : properties " "), yaml_block_indicator(child), yaml_mapping_line_comment(child)
                 emit_yaml_block_scalar(child, indent + yaml_indent)
@@ -497,7 +548,7 @@ function emit_yaml_collection(node, indent,    i, child, inline, properties, key
         child = sequence_child[node, i]
         if (child in node_head_comment) emit_yaml_comment(node_head_comment[child], indent)
         printf "%s-", prefix
-        if (node_kind[child] == "scalar" && (node_style[child] == "literal" || node_style[child] == "folded")) {
+        if (has_any_style && node_kind[child] == "scalar" && (node_style_of(child) == "literal" || node_style_of(child) == "folded")) {
             properties = yaml_properties(child)
             printf " %s%s%s\n", (properties == "" ? "" : properties " "), yaml_block_indicator(child), yaml_line_comment(child)
             emit_yaml_block_scalar(child, indent + yaml_indent)
@@ -521,7 +572,7 @@ function emit_yaml_collection(node, indent,    i, child, inline, properties, key
 
 function emit_yaml(node,    inline, properties) {
     if (node in node_head_comment) emit_yaml_comment(node_head_comment[node], 0)
-    if (node_kind[node] == "scalar" && (node_style[node] == "literal" || node_style[node] == "folded")) {
+    if (has_any_style && node_kind[node] == "scalar" && (node_style_of(node) == "literal" || node_style_of(node) == "folded")) {
         properties = yaml_properties(node)
         print (properties == "" ? "" : properties " ") yaml_block_indicator(node) yaml_line_comment(node)
         emit_yaml_block_scalar(node, yaml_indent)
