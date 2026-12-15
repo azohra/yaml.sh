@@ -136,17 +136,19 @@ function output_transaction_files(query,    file, last_file, start_nodes, marker
     }
 }
 
-function output_ast(document,    node, i) {
+function output_ast(document,    node, i, anchor, tag) {
     for (node = 1; node <= node_count; node++) {
-        if (node_document[node] != document) {
+        if ((node_document[node] + 0) != document) {
             continue
         }
-        printf "node\t%d\t%s\tline=%d", node, node_kind[node], node_line[node]
-        if (node_anchor[node] != "") {
-            printf "\tanchor=%s", json_quote(node_anchor[node])
+        printf "node\t%d\t%s\tline=%d", node, node_kind[node], node_line[node] + 0
+        anchor = node_anchor_of(node)
+        if (anchor != "") {
+            printf "\tanchor=%s", json_quote(anchor)
         }
-        if (node_tag[node] != "") {
-            printf "\ttag=%s", json_quote(node_tag[node])
+        tag = node_tag_of(node)
+        if (tag != "") {
+            printf "\ttag=%s", json_quote(tag)
         }
         if (node_kind[node] == "scalar") {
             printf "\ttype=%s\tvalue=%s", node_type[node], json_quote(node_value[node])
@@ -210,15 +212,15 @@ function configuration_apply_contracts(results,    output, i, node, errors, firs
 function output_node_events(node, depth,    i, prefix) {
     prefix = yaml_spaces(depth * 2)
     if (node_kind[node] == "alias") {
-        print prefix "ALIAS name=" json_quote(node_value[node]) " line=" node_line[node]
+        print prefix "ALIAS name=" json_quote(node_value[node]) " line=" (node_line[node] + 0)
         return
     }
     if (node_kind[node] == "scalar") {
-        print prefix "SCALAR type=" node_type[node] " value=" json_quote(node_value[node]) " line=" node_line[node]
+        print prefix "SCALAR type=" node_type[node] " value=" json_quote(node_value[node]) " line=" (node_line[node] + 0)
         return
     }
     if (node_kind[node] == "mapping") {
-        print prefix "MAPPING_START line=" node_line[node]
+        print prefix "MAPPING_START line=" (node_line[node] + 0)
         for (i = 1; i <= mapping_count[node]; i++) {
             print prefix "  KEY value=" json_quote(mapping_key[node, i]) " merge=" (((node SUBSEP i) in mapping_merge) ? 1 : 0)
             output_node_events(mapping_child[node, i], depth + 1)
@@ -227,7 +229,7 @@ function output_node_events(node, depth,    i, prefix) {
         return
     }
     if (node_kind[node] == "sequence") {
-        print prefix "SEQUENCE_START line=" node_line[node]
+        print prefix "SEQUENCE_START line=" (node_line[node] + 0)
         for (i = 1; i <= sequence_count[node]; i++) {
             output_node_events(sequence_child[node, i], depth + 1)
         }
@@ -246,7 +248,7 @@ function output_events(document) {
 function output_expression_node(target, output_mode,    resolved) {
     resolved = resolve_alias(target)
     if (output_mode == "line") {
-        print node_line[target]
+        print node_line[target] + 0
     } else if (output_mode == "type") {
         if (node_kind[resolved] == "scalar") {
             print node_type[resolved]
@@ -254,7 +256,7 @@ function output_expression_node(target, output_mode,    resolved) {
             print node_kind[resolved]
         }
     } else if (output_mode == "tag") {
-        print node_tag[resolved]
+        print node_tag_of(resolved)
     } else if (output_mode == "json") {
         emit_json(target)
         printf "\n"

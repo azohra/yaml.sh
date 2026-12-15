@@ -1,4 +1,5 @@
 function set_flow_key_position(node, column_base, piece_offset, source_line) {
+    if (!need_positions) return
     node_key_column[node] = column_base ? flow_position_source_column(column_base + piece_offset, column_base + piece_offset) : 0
     node_key_line[node] = column_base ? flow_position_source_line(column_base + piece_offset, source_line) : source_line
 }
@@ -39,8 +40,8 @@ function parse_core(value, source_line, tag, anchor, column_base,    node, inner
                 if (raw_key ~ /^\?[[:space:]]/) {
                     raw_key = trim(substr(raw_key, 2))
                 }
-                child = new_node("mapping", flow_position_source_line(column_base + piece_offset, source_line), "", "", "")
-                node_column[child] = column_base ? flow_position_source_column(column_base + piece_offset, column_base + piece_offset) : 0
+                child = new_node("mapping", need_positions ? flow_position_source_line(column_base + piece_offset, source_line) : source_line, "", "", "")
+                if (need_positions) node_column[child] = column_base ? flow_position_source_column(column_base + piece_offset, column_base + piece_offset) : 0
                 key = parse_scalar_key(raw_key, source_line)
                 is_merge = parsed_key_is_merge
                 raw_value = substr(piece, separator + 1)
@@ -86,8 +87,8 @@ function parse_core(value, source_line, tag, anchor, column_base,    node, inner
             } else {
                 key = parse_scalar_key(piece, source_line)
                 is_merge = parsed_key_is_merge
-                child = new_node("scalar", flow_position_source_line(column_base + piece_offset, source_line), "", "null", "")
-                node_column[child] = column_base ? flow_position_source_column(column_base + piece_offset + length(piece), column_base + piece_offset + length(piece)) : 0
+                child = new_node("scalar", need_positions ? flow_position_source_line(column_base + piece_offset, source_line) : source_line, "", "null", "")
+                if (need_positions) node_column[child] = column_base ? flow_position_source_column(column_base + piece_offset + length(piece), column_base + piece_offset + length(piece)) : 0
             }
             set_flow_key_position(child, column_base, piece_offset, source_line)
             add_mapping(node, key, child, source_line, is_merge)
@@ -111,32 +112,47 @@ function parse_core(value, source_line, tag, anchor, column_base,    node, inner
 }
 
 function record_node_presentation(node, syntax, original, comment_at,    first) {
-    first = substr(syntax, 1, 1)
-    if (node_kind[node] != "alias") {
-        if (first == SQ) {
-            node_style[node] = "single"
-        } else if (first == "\"") {
-            node_style[node] = "double"
-        } else if (first == "|") {
-            node_style[node] = "literal"
-        } else if (first == ">") {
-            node_style[node] = "folded"
-        } else if (first == "[" || first == "{") {
-            node_style[node] = "flow"
+    if (need_style || has_any_comment) {
+        first = substr(syntax, 1, 1)
+        if (node_kind[node] != "alias") {
+            if (need_style && first == SQ) {
+                node_style[node] = "single"
+                has_any_style = 1
+            } else if (need_style && first == "\"") {
+                node_style[node] = "double"
+                has_any_style = 1
+            } else if (need_style && first == "|") {
+                node_style[node] = "literal"
+                has_any_style = 1
+            } else if (need_style && first == ">") {
+                node_style[node] = "folded"
+                has_any_style = 1
+            } else if (first == "[" || first == "{") {
+                node_style[node] = "flow"
+                has_any_style = 1
+            }
         }
     }
     if (comment_at) {
         node_line_comment[node] = trim(substr(original, comment_at + 1))
+        has_any_comment = 1
     }
     return node
 }
 
-function parse_value(value, source_line, indent, allow_block, column_base,    comment_at, cleaned, remainder, tag, anchor, node) {
+function parse_value(value, source_line, indent, allow_block, column_base,    comment_at, cleaned, remainder, tag, anchor, node, first) {
     comment_at = presentation_comment_position(value)
     cleaned = trim(comment_at ? substr(value, 1, comment_at - 1) : value)
-    remainder = parse_properties(cleaned, source_line)
-    tag = parsed_tag
-    anchor = parsed_anchor
+    first = substr(cleaned, 1, 1)
+    if (first == "&" || first == "!") {
+        remainder = parse_properties(cleaned, source_line)
+        tag = parsed_tag
+        anchor = parsed_anchor
+    } else {
+        remainder = cleaned
+        tag = ""
+        anchor = ""
+    }
 
     if (remainder == "") {
         node = new_node("pending", source_line, "", "", tag)
@@ -146,7 +162,7 @@ function parse_value(value, source_line, indent, allow_block, column_base,    co
     if (!allow_block && remainder == "-") {
         fail("plain dash is not valid in a flow collection on line " source_line)
     }
-    if (allow_block && cleaned ~ /^[!&]/ && remainder ~ /^-[[:space:]]/) {
+    if (allow_block && (first == "!" || first == "&") && remainder ~ /^-[[:space:]]/) {
         fail("block sequence entries must begin on their own line, on line " source_line)
     }
     if (allow_block && remainder ~ /^[|>]([-+]?[1-9]?|[1-9][-+]?)$/) {
@@ -166,7 +182,7 @@ function parse_value(value, source_line, indent, allow_block, column_base,    co
         fail("mapping indicator inside plain scalar on line " source_line)
     }
     node = parse_core(remainder, source_line, tag, anchor, column_base)
-    if (column_base) {
+    if (need_positions && column_base) {
         node_line[node] = flow_position_source_line(column_base, source_line)
         node_column[node] = flow_position_source_column(column_base, column_base)
     }
@@ -181,61 +197,150 @@ function is_plain_scalar_source(value, source_line,    remainder, first) {
 }
 
 function clear_plain_context(node) {
-    if (node in node_plain_continuable) {
-        delete node_plain_continuable[node]
-        delete node_plain_base_indent[node]
-        delete node_plain_closed[node]
-        delete node_last_content_line[node]
+    if (plain_node == node) {
+        plain_node = 0
+        plain_is_root = 0
     }
 }
 
 function set_context(indent, node) {
-    if ((indent in context_node) && context_node[indent] != node) {
-        clear_plain_context(context_node[indent])
+    if (ctx_sp > 0 && ctx_indent[ctx_sp] == indent) {
+        if (ctx_node[ctx_sp] != node && ctx_node[ctx_sp] == plain_node) {
+            plain_node = 0
+            plain_is_root = 0
+        }
+        ctx_node[ctx_sp] = node
+        return
     }
-    context_node[indent] = node
-    context_valid[indent] = 1
+    while (ctx_sp > 0 && ctx_indent[ctx_sp] > indent) {
+        if (ctx_node[ctx_sp] == plain_node) {
+            plain_node = 0
+            plain_is_root = 0
+        }
+        ctx_sp--
+    }
+    if (ctx_sp > 0 && ctx_indent[ctx_sp] == indent) {
+        if (ctx_node[ctx_sp] != node && ctx_node[ctx_sp] == plain_node) {
+            plain_node = 0
+            plain_is_root = 0
+        }
+        ctx_node[ctx_sp] = node
+    } else {
+        ctx_indent[++ctx_sp] = indent
+        ctx_node[ctx_sp] = node
+    }
 }
 
-function clear_context(indent) {
-    if (indent in context_node) {
-        clear_plain_context(context_node[indent])
-        delete context_node[indent]
+function clear_context(indent,    i, j) {
+    if (ctx_sp > 0 && ctx_indent[ctx_sp] == indent) {
+        if (ctx_node[ctx_sp] == plain_node) {
+            plain_node = 0
+            plain_is_root = 0
+        }
+        ctx_sp--
+        return
     }
-    delete context_valid[indent]
+    for (i = ctx_sp; i >= 1; i--) {
+        if (ctx_indent[i] == indent) {
+            if (ctx_node[i] == plain_node) {
+                plain_node = 0
+                plain_is_root = 0
+            }
+            for (j = i; j < ctx_sp; j++) {
+                ctx_indent[j] = ctx_indent[j + 1]
+                ctx_node[j] = ctx_node[j + 1]
+            }
+            ctx_sp--
+            return
+        }
+        if (ctx_indent[i] < indent) {
+            return
+        }
+    }
+}
+
+function set_list_context(indent, sequence) {
+    if (list_sp > 0 && list_indent[list_sp] == indent) {
+        list_node_stk[list_sp] = sequence
+        return
+    }
+    while (list_sp > 0 && list_indent[list_sp] > indent) {
+        list_sp--
+    }
+    if (list_sp > 0 && list_indent[list_sp] == indent) {
+        list_node_stk[list_sp] = sequence
+    } else {
+        list_indent[++list_sp] = indent
+        list_node_stk[list_sp] = sequence
+    }
+}
+
+function clear_list_context(indent,    i, j) {
+    if (list_sp > 0 && list_indent[list_sp] == indent) {
+        list_sp--
+        return
+    }
+    for (i = list_sp; i >= 1; i--) {
+        if (list_indent[i] == indent) {
+            for (j = i; j < list_sp; j++) {
+                list_indent[j] = list_indent[j + 1]
+                list_node_stk[j] = list_node_stk[j + 1]
+            }
+            list_sp--
+            return
+        }
+        if (list_indent[i] < indent) {
+            return
+        }
+    }
 }
 
 function clear_deeper(indent,    i) {
-    for (i = indent + 1; i <= max_indent; i++) {
-        clear_context(i)
-        delete list_node[i]
-        delete list_valid[i]
-        delete explicit_key[i]
-        delete explicit_key_valid[i]
+    while (ctx_sp > 0 && ctx_indent[ctx_sp] > indent) {
+        if (ctx_node[ctx_sp] == plain_node) {
+            plain_node = 0
+            plain_is_root = 0
+        }
+        ctx_sp--
     }
-    if (indent > max_indent) {
-        max_indent = indent
+    while (list_sp > 0 && list_indent[list_sp] > indent) {
+        list_sp--
+    }
+    if (explicit_key_count > 0) {
+        for (i = indent + 1; i <= max_explicit_indent; i++) {
+            if (i in explicit_key_valid) {
+                delete explicit_key[i]
+                delete explicit_key_valid[i]
+                delete explicit_key_last_line[i]
+                explicit_key_count--
+            }
+        }
     }
 }
 
 function clear_structure(    i) {
-    if (document_index in document_root) {
-        clear_plain_context(document_root[document_index])
+    ctx_sp = 0
+    list_sp = 0
+    plain_node = 0
+    plain_is_root = 0
+    last_fast_map = 0
+    if (explicit_key_count > 0) {
+        for (i = 0; i <= max_explicit_indent; i++) {
+            if (i in explicit_key_valid) {
+                delete explicit_key[i]
+                delete explicit_key_valid[i]
+                delete explicit_key_last_line[i]
+            }
+        }
+        explicit_key_count = 0
+        max_explicit_indent = 0
     }
-    for (i = 0; i <= max_indent; i++) {
-        clear_context(i)
-        delete list_node[i]
-        delete list_valid[i]
-        delete explicit_key[i]
-        delete explicit_key_valid[i]
-    }
-    max_indent = 0
 }
 
 function find_parent(indent,    i) {
-    for (i = indent - 1; i >= 0; i--) {
-        if (context_valid[i]) {
-            return context_node[i]
+    for (i = ctx_sp; i >= 1; i--) {
+        if (ctx_indent[i] < indent) {
+            return ctx_node[i]
         }
     }
     return 0
@@ -249,21 +354,17 @@ function validate_container_indent(node, indent, source_line) {
     }
 }
 
-function close_plain_contexts(    i, root) {
-    root = (document_index in document_root) ? document_root[document_index] : 0
-    if (root && (root in node_plain_continuable)) {
-        node_plain_closed[root] = 1
-    }
-    for (i = 0; i <= max_indent; i++) {
-        if (context_valid[i] && (context_node[i] in node_plain_continuable)) {
-            node_plain_closed[context_node[i]] = 1
-        }
-    }
+function close_plain_contexts() {
+    plain_node = 0
+    plain_is_root = 0
 }
 
 function fail_pending_explicit_keys(source_line,    i) {
-    for (i = 0; i <= max_indent; i++) {
-        if (explicit_key_valid[i]) {
+    if (explicit_key_count <= 0) {
+        return
+    }
+    for (i = 0; i <= max_explicit_indent; i++) {
+        if (i in explicit_key_valid) {
             add_explicit_null(i, source_line)
         }
     }
@@ -293,12 +394,14 @@ function append_block_line(value, more_indented, raw_blank) {
     block_line_raw_blank[block_count] = raw_blank
 }
 
-function flush_block(    value, i, line, previous, more, previous_more, seen_nonblank, last_nonblank_more, blank_run) {
+function flush_block(    value, i, line, previous, more, previous_more, seen_nonblank, last_nonblank_more, blank_run, chunks, cc, buf, buf_lines) {
     if (!block_active) {
         return
     }
 
-    value = ""
+    cc = 0
+    buf = ""
+    buf_lines = 0
     previous = ""
     previous_more = 0
     seen_nonblank = 0
@@ -318,24 +421,29 @@ function flush_block(    value, i, line, previous, more, previous_more, seen_non
             more = 1
         }
         if (block_style == "|") {
-            value = value line "\n"
+            buf = buf line "\n"
         } else if (line == "") {
-            value = value "\n"
+            buf = buf "\n"
             blank_run = 1
         } else {
             if (i == 1 || previous == "") {
                 if (blank_run && seen_nonblank && (last_nonblank_more || more)) {
-                    value = value "\n"
+                    buf = buf "\n"
                 }
-                value = value line
+                buf = buf line
             } else if (previous_more || more) {
-                value = value "\n" line
+                buf = buf "\n" line
             } else {
-                value = value " " line
+                buf = buf " " line
             }
             seen_nonblank = 1
             last_nonblank_more = more
             blank_run = 0
+        }
+        if (++buf_lines >= 64) {
+            chunks[++cc] = buf
+            buf = ""
+            buf_lines = 0
         }
         previous = line
         previous_more = more
@@ -344,17 +452,17 @@ function flush_block(    value, i, line, previous, more, previous_more, seen_non
         delete block_line_raw_blank[i]
     }
     if (block_style == ">" && block_count > 0 && previous != "") {
-        value = value "\n"
+        buf = buf "\n"
     }
+    if (buf != "") {
+        chunks[++cc] = buf
+    }
+    value = codec_join_chunks(chunks, cc)
 
     if (block_chomp == "strip") {
-        while (substr(value, length(value), 1) == "\n") {
-            value = substr(value, 1, length(value) - 1)
-        }
+        sub(/\n+$/, "", value)
     } else if (block_chomp == "clip") {
-        while (substr(value, length(value), 1) == "\n") {
-            value = substr(value, 1, length(value) - 1)
-        }
+        sub(/\n+$/, "", value)
         if (value != "") {
             value = value "\n"
         }
@@ -370,9 +478,6 @@ function flush_block(    value, i, line, previous, more, previous_more, seen_non
 }
 
 function parse_mapping_into(value, parent, indent, source_line, separator,    raw_key, key, child, raw_value, raw_suffix, column, is_merge) {
-    if (indent > max_indent) {
-        max_indent = indent
-    }
     validate_container_indent(parent, indent, source_line)
     if (!separator) {
         separator = find_mapping_separator(value, 1)
@@ -391,14 +496,19 @@ function parse_mapping_into(value, parent, indent, source_line, separator,    ra
         fail("block sequence entries must begin on their own line, on line " source_line)
     }
     child = parse_value(raw_value, source_line, indent, 1, column)
-    node_indent[child] = indent
-    node_column[child] = column
-    node_key_column[child] = indent + 1
-    node_key_line[child] = source_line
+    if (node_kind[child] == "pending" || need_positions) {
+        node_indent[child] = indent
+    }
+    if (need_positions) {
+        node_column[child] = column
+        node_key_column[child] = indent + 1
+        node_key_line[child] = source_line
+    }
     add_mapping(parent, key, child, source_line, is_merge)
     parser_record_content(child, 1)
     if (source_line in source_line_comment) {
-        if (node_kind[child] == "scalar" || node_kind[child] == "alias" || node_style[child] == "flow") {
+        has_any_comment = 1
+        if (node_kind[child] == "scalar" || node_kind[child] == "alias" || node_style_of(child) == "flow") {
             node_line_comment[child] = source_line_comment[source_line]
         } else {
             node_key_line_comment[child] = source_line_comment[source_line]
@@ -406,18 +516,17 @@ function parse_mapping_into(value, parent, indent, source_line, separator,    ra
         }
     }
 
-    delete list_node[indent]
-    delete list_valid[indent]
+    clear_list_context(indent)
     if (node_kind[child] == "pending") {
         set_context(indent, child)
     } else if (node_kind[child] == "scalar" && is_plain_scalar_source(raw_value, source_line)) {
         set_context(indent, child)
-        node_plain_continuable[child] = 1
-        node_plain_base_indent[child] = indent
-        if (presentation_comment_position(raw_value)) {
-            node_plain_closed[child] = 1
+        if (!presentation_comment_position(raw_value)) {
+            plain_node = child
+            plain_base_indent = indent
+            plain_last_line = source_line
+            plain_is_root = 0
         }
-        node_last_content_line[child] = source_line
     } else {
         clear_context(indent)
     }
@@ -438,13 +547,10 @@ function parse_mapping_line(value, indent, source_line, separator) {
 }
 
 function parse_sequence_line(value, indent, source_line,    sequence, parent, original, remainder, tag, anchor, item, separator, nested_indent) {
-    if (indent > max_indent) {
-        max_indent = indent
-    }
-    if (list_valid[indent]) {
-        sequence = list_node[indent]
-    } else if (context_valid[indent]) {
-        sequence = context_node[indent]
+    if (list_sp > 0 && list_indent[list_sp] == indent) {
+        sequence = list_node_stk[list_sp]
+    } else if (ctx_sp > 0 && ctx_indent[ctx_sp] == indent) {
+        sequence = ctx_node[ctx_sp]
         ensure_container(sequence, "sequence", source_line)
     } else {
         parent = find_parent(indent)
@@ -458,8 +564,7 @@ function parse_sequence_line(value, indent, source_line,    sequence, parent, or
 
     validate_container_indent(sequence, indent, source_line)
 
-    list_node[indent] = sequence
-    list_valid[indent] = 1
+    set_list_context(indent, sequence)
     remainder = substr(value, 2)
     nested_indent = indent + 1
     while (substr(remainder, 1, 1) == " " || substr(remainder, 1, 1) == "\t") {
@@ -484,8 +589,10 @@ function parse_sequence_line(value, indent, source_line,    sequence, parent, or
         separator = find_mapping_separator(remainder, 1)
         if (separator && substr(remainder, 1, 1) != "{" && substr(remainder, 1, 1) != "[") {
             item = new_node("mapping", source_line, "", "", tag)
-            node_indent[item] = indent
-            node_column[item] = nested_indent + 1
+            if (need_positions) {
+                node_indent[item] = indent
+                node_column[item] = nested_indent + 1
+            }
             bind_anchor(anchor, item)
             add_sequence(sequence, item, source_line)
             parser_record_content(item, 0)
@@ -500,32 +607,37 @@ function parse_sequence_line(value, indent, source_line,    sequence, parent, or
     parser_record_content(item, 0)
     if (source_line in source_line_comment) {
         node_line_comment[item] = source_line_comment[source_line]
+        has_any_comment = 1
     }
-    node_indent[item] = indent
-    node_column[item] = original == "" ? indent + 2 : nested_indent + 1
+    if (node_kind[item] == "pending" || need_positions) {
+        node_indent[item] = indent
+    }
+    if (need_positions) {
+        node_column[item] = original == "" ? indent + 2 : nested_indent + 1
+    }
     if (node_kind[item] == "pending" || node_kind[item] == "mapping" ||
         (node_kind[item] == "scalar" && is_plain_scalar_source(original, source_line))) {
         set_context(indent, item)
-        if (node_kind[item] == "scalar") {
-            node_plain_continuable[item] = 1
-            node_plain_base_indent[item] = indent
-            if (presentation_comment_position(original)) {
-                node_plain_closed[item] = 1
-            }
-            node_last_content_line[item] = source_line
+        if (node_kind[item] == "scalar" && !presentation_comment_position(original)) {
+            plain_node = item
+            plain_base_indent = indent
+            plain_last_line = source_line
+            plain_is_root = 0
         }
     } else {
         clear_context(indent)
     }
 }
 
-function indentation(value, source_line,    copy) {
-    copy = value
-    sub(/[^ ].*$/, "", copy)
-    if (substr(value, length(copy) + 1, 1) == "\t") {
+function indentation(value, source_line,    pos) {
+    pos = match(value, /[^ ]/)
+    if (!pos) {
+        return length(value)
+    }
+    if (substr(value, pos, 1) == "\t") {
         fail("tabs cannot be used for indentation on line " source_line)
     }
-    return length(copy)
+    return pos - 1
 }
 
 function parse_directive(text, source_line,    count, handle, prefix, directive_piece) {
@@ -565,7 +677,7 @@ function parse_directive(text, source_line,    count, handle, prefix, directive_
 }
 
 function add_explicit_value(indent, text, source_line,    parent, child, raw_value) {
-    if (!explicit_key_valid[indent]) {
+    if (!(indent in explicit_key_valid)) {
         fail("explicit mapping value has no scalar key on line " source_line)
     }
     parent = mapping_parent(indent, source_line)
@@ -574,55 +686,68 @@ function add_explicit_value(indent, text, source_line,    parent, child, raw_val
         child = new_node("sequence", source_line, "", "", "")
         add_mapping(parent, explicit_key[indent], child, source_line, 0)
         parser_record_content(child, 1)
-        list_node[indent + 2] = child
-        list_valid[indent + 2] = 1
+        set_list_context(indent + 2, child)
         parse_sequence_line(raw_value, indent + 2, source_line)
     } else {
         child = parse_value(raw_value, source_line, indent, 1, raw_value == "" ? indent + 2 : indent + 2 + leading_horizontal_width(substr(text, 2)))
         add_mapping(parent, explicit_key[indent], child, source_line, 0)
         parser_record_content(child, 1)
     }
-    node_indent[child] = indent
-    node_key_column[child] = indent + 1
-    node_key_line[child] = source_line
-    node_column[child] = raw_value == "" ? indent + 2 : indent + 2 + leading_horizontal_width(substr(text, 2))
+    if (node_kind[child] == "pending" || need_positions) {
+        node_indent[child] = indent
+    }
+    if (need_positions) {
+        node_key_column[child] = indent + 1
+        node_key_line[child] = source_line
+        node_column[child] = raw_value == "" ? indent + 2 : indent + 2 + leading_horizontal_width(substr(text, 2))
+    }
     delete explicit_key[indent]
     delete explicit_key_valid[indent]
+    delete explicit_key_last_line[indent]
+    explicit_key_count--
     if (node_kind[child] == "pending" || (node_kind[child] == "scalar" && raw_value != "" &&
         substr(raw_value, 1, 1) != "\"" && substr(raw_value, 1, 1) != SQ)) {
         set_context(indent, child)
         if (node_kind[child] == "scalar") {
-            node_plain_continuable[child] = 1
-            node_last_content_line[child] = source_line
+            plain_node = child
+            plain_base_indent = 0
+            plain_last_line = source_line
+            plain_is_root = 0
         }
     }
 }
 
 function add_explicit_null(indent, source_line,    parent, child) {
-    if (!explicit_key_valid[indent]) {
+    if (!(indent in explicit_key_valid)) {
         return
     }
     parent = mapping_parent(indent, source_line)
     child = new_node("scalar", source_line, "", "null", "")
     add_mapping(parent, explicit_key[indent], child, source_line, 0)
-    node_key_column[child] = indent + 1
-    node_key_line[child] = source_line
+    if (need_positions) {
+        node_key_column[child] = indent + 1
+        node_key_line[child] = source_line
+    }
     parser_record_content(child, 1)
     delete explicit_key[indent]
     delete explicit_key_valid[indent]
     delete explicit_key_last_line[indent]
+    explicit_key_count--
 }
 
 function find_explicit_key_indent(indent,    i) {
+    if (explicit_key_count <= 0) {
+        return -1
+    }
     for (i = indent - 1; i >= 0; i--) {
-        if (explicit_key_valid[i]) {
+        if (i in explicit_key_valid) {
             return i
         }
     }
     return -1
 }
 
-function fill_pending_scalar(node, text, source_line,    cleaned, remainder, tag, anchor, target) {
+function fill_pending_scalar(node, text, source_line,    cleaned, remainder, tag, anchor, target, existing_tag) {
     cleaned = strip_inline_comment(trim(text))
     remainder = parse_properties(cleaned, source_line)
     tag = parsed_tag
@@ -642,32 +767,42 @@ function fill_pending_scalar(node, text, source_line,    cleaned, remainder, tag
         node_kind[node] = "scalar"
         node_value[node] = node_value[target]
         node_type[node] = node_type[target]
-        node_tag[node] = node_tag[target]
+        existing_tag = node_tag_of(target)
+        if (existing_tag != "") {
+            node_tag[node] = existing_tag
+            has_any_tag = 1
+        }
         return 1
     }
     node_kind[node] = "scalar"
     node_value[node] = scalar_value(remainder)
+    existing_tag = node_tag_of(node)
     if (tag == "") {
-        tag = node_tag[node]
-    } else if (node_tag[node] != "" && node_tag[node] != tag) {
+        tag = existing_tag
+    } else if (existing_tag != "" && existing_tag != tag) {
         fail("multiple tags on one node on line " source_line)
     }
     node_type[node] = scalar_type(remainder, tag, node_value[node])
-    node_tag[node] = tag
+    if (tag != "") {
+        node_tag[node] = tag
+        has_any_tag = 1
+    }
     if (anchor != "") {
-        if (node_anchor[node] != "") {
+        if (node_anchor_of(node) != "") {
             fail("multiple anchors on one node on line " source_line)
         }
         bind_anchor(anchor, node)
     }
     if (substr(remainder, 1, 1) != "\"" && substr(remainder, 1, 1) != SQ) {
-        node_plain_continuable[node] = 1
-        node_last_content_line[node] = source_line
+        plain_node = node
+        plain_base_indent = 0
+        plain_last_line = source_line
+        plain_is_root = ((document_index in document_root) && document_root[document_index] == node) ? 1 : 0
     }
     return 1
 }
 
-function extend_pending_properties(node, text, source_line,    remainder, tag, anchor) {
+function extend_pending_properties(node, text, source_line,    remainder, tag, anchor, existing_tag) {
     remainder = parse_properties(strip_inline_comment(trim(text)), source_line)
     tag = parsed_tag
     anchor = parsed_anchor
@@ -675,13 +810,15 @@ function extend_pending_properties(node, text, source_line,    remainder, tag, a
         return 0
     }
     if (tag != "") {
-        if (node_tag[node] != "" && node_tag[node] != tag) {
+        existing_tag = node_tag_of(node)
+        if (existing_tag != "" && existing_tag != tag) {
             fail("multiple tags on one node on line " source_line)
         }
         node_tag[node] = tag
+        has_any_tag = 1
     }
     if (anchor != "") {
-        if (node_anchor[node] != "") {
+        if (node_anchor_of(node) != "") {
             fail("multiple anchors on one node on line " source_line)
         }
         bind_anchor(anchor, node)
@@ -697,12 +834,13 @@ function append_plain_scalar(node, text, source_line,    cleaned, separator) {
     if (find_top_level_colon(cleaned, 1)) {
         fail("mapping indicator inside multiline plain scalar on line " source_line)
     }
-    separator = source_line > node_last_content_line[node] + 1 ? "\n" : " "
+    separator = source_line > plain_last_line + 1 ? "\n" : " "
     node_value[node] = node_value[node] separator scalar_value(cleaned)
-    node_type[node] = scalar_type(node_value[node], node_tag[node], node_value[node])
-    node_last_content_line[node] = source_line
+    node_type[node] = scalar_type(node_value[node], node_tag_of(node), node_value[node])
+    plain_last_line = source_line
     if (strip_inline_comment(text) != trim(text)) {
-        node_plain_closed[node] = 1
+        plain_node = 0
+        plain_is_root = 0
     }
     return 1
 }
@@ -777,19 +915,30 @@ function process_line(raw, source_line,    indent, text, clean, key_text, separa
     if (multiline_scalar_delimiter != "") {
         multiline_scalar_active = 1
         multiline_scalar_line = source_line
-        multiline_scalar_text = raw
+        multiline_scalar_chunk_count = 1
+        multiline_scalar_chunks[1] = raw
+        multiline_scalar_open = 1
         multiline_scalar_min_indent = flow_continuation_indent(raw)
         return
     }
 
-    if (flow_balance(raw) > 0) {
+    if (!multiline_flow_reentry && flow_balance(raw) > 0) {
         if (raw ~ /,#[^[:space:]]/) {
             fail("comments in flow collections require separation on line " source_line)
         }
         multiline_flow_active = 1
         multiline_flow_line = source_line
-        multiline_flow_text = start_flow_line(raw)
-        flow_position_start(multiline_flow_text, source_line)
+        multiline_flow_first = start_flow_line(raw)
+        multiline_flow_chunk_count = 1
+        multiline_flow_chunks[1] = multiline_flow_first
+        multiline_flow_total_len = length(multiline_flow_first)
+        multiline_flow_last_char = substr(trim(multiline_flow_first), length(trim(multiline_flow_first)), 1)
+        mflow_quote = ""
+        mflow_escaped = 0
+        mflow_braces = 0
+        mflow_brackets = 0
+        flow_balance_step(multiline_flow_first)
+        flow_position_start(multiline_flow_first, source_line)
         multiline_flow_min_indent = flow_continuation_indent(raw)
         multiline_flow_root = flow_opening(raw)
         multiline_flow_comment_break = 0
@@ -819,8 +968,8 @@ function process_line(raw, source_line,    indent, text, clean, key_text, separa
         }
     }
 
-    root = (document_index in document_root) ? document_root[document_index] : 0
-    if (!document_ended && root && node_kind[root] == "scalar" && (root in node_plain_continuable) && !(root in node_plain_closed)) {
+    if (!document_ended && plain_is_root && plain_node) {
+        root = plain_node
         candidate = strip_inline_comment(trim(raw))
         if (!(raw !~ /^[[:space:]]/ && (candidate == "---" || candidate ~ /^---[[:space:]]/ || candidate == "...")) &&
             (raw ~ /^[[:space:]]/ || !find_mapping_separator(candidate, 1))) {
@@ -833,6 +982,7 @@ function process_line(raw, source_line,    indent, text, clean, key_text, separa
     text = substr(raw, indent + 1)
     comment_at = presentation_comment_position(text)
     if (comment_at) {
+        has_any_comment = 1
         source_line_comment[source_line] = trim(substr(text, comment_at + 1))
         clean = trim(substr(text, 1, comment_at - 1))
     } else {
@@ -921,15 +1071,14 @@ function process_line(raw, source_line,    indent, text, clean, key_text, separa
         return
     }
     parent = find_parent(indent)
-    if (parent && node_kind[parent] == "scalar" && (parent in node_plain_continuable) &&
-        !(parent in node_plain_closed) && indent > node_plain_base_indent[parent]) {
+    if (parent && parent == plain_node && indent > plain_base_indent) {
         append_plain_scalar(parent, text, source_line)
         return
     }
     if (parent && node_kind[parent] == "pending" &&
         trim(text) ~ /^[|>]([-+]?[1-9]?|[1-9][-+]?)$/) {
         node_kind[parent] = "scalar"
-        node_value[parent] = ""
+        delete node_value[parent]
         node_type[parent] = "string"
         start_block(parent, trim(text), node_indent[parent], source_line)
         return
@@ -947,7 +1096,7 @@ function process_line(raw, source_line,    indent, text, clean, key_text, separa
         }
     }
     if (text == "?" || text ~ /^\?[[:space:]]/) {
-        if (explicit_key_valid[indent]) {
+        if (indent in explicit_key_valid) {
             add_explicit_null(indent, source_line)
         }
         key_text = trim(substr(text, 2))
@@ -955,6 +1104,8 @@ function process_line(raw, source_line,    indent, text, clean, key_text, separa
             explicit_key[indent] = ""
             explicit_key_valid[indent] = 1
             explicit_key_last_line[indent] = source_line
+            explicit_key_count++
+            if (indent > max_explicit_indent) max_explicit_indent = indent
             explicit_block_node = new_node("scalar", source_line, "", "string", "")
             explicit_block_indent = indent
             start_block(explicit_block_node, key_text, indent, source_line)
@@ -966,13 +1117,15 @@ function process_line(raw, source_line,    indent, text, clean, key_text, separa
         explicit_key[indent] = parse_scalar_key(key_text, source_line)
         explicit_key_valid[indent] = 1
         explicit_key_last_line[indent] = source_line
+        explicit_key_count++
+        if (indent > max_explicit_indent) max_explicit_indent = indent
         return
     }
     if (text == ":" || text ~ /^:[[:space:]]/) {
         add_explicit_value(indent, text, source_line)
         return
     }
-    if (explicit_key_valid[indent]) {
+    if (indent in explicit_key_valid) {
         add_explicit_null(indent, source_line)
     }
 
@@ -992,22 +1145,22 @@ function process_line(raw, source_line,    indent, text, clean, key_text, separa
         fail("unknown syntax on line " source_line)
     }
     root = parse_value(text, source_line, indent, 1, indent + 1)
-    node_column[root] = indent + 1
+    if (need_positions) {
+        node_column[root] = indent + 1
+    }
     set_document_root(root)
     if (block_active && block_node == root && indent == 0) {
         block_base_indent = -1
     }
-    if (node_kind[root] == "scalar" && is_plain_scalar_source(text, source_line)) {
-        node_plain_continuable[root] = 1
-        node_plain_base_indent[root] = indent
-        if (presentation_comment_position(text)) {
-            node_plain_closed[root] = 1
-        }
-        node_last_content_line[root] = source_line
+    if (node_kind[root] == "scalar" && is_plain_scalar_source(text, source_line) && !presentation_comment_position(text)) {
+        plain_node = root
+        plain_base_indent = indent
+        plain_last_line = source_line
+        plain_is_root = 1
     }
 }
 
-function yaml_feed_line(raw, source_line, strict_indent,    prefix, trimmed, first, previous, clean) {
+function yaml_feed_line(raw, source_line, strict_indent,    prefix, trimmed, first, clean, joined, i) {
     if (block_active) {
         process_line(raw, source_line)
         return
@@ -1023,14 +1176,17 @@ function yaml_feed_line(raw, source_line, strict_indent,    prefix, trimmed, fir
                 fail("invalid quoted scalar indentation on line " source_line)
             }
         }
-        multiline_scalar_text = multiline_scalar_text "\n" raw
-        if (!multiline_quote_is_open(multiline_scalar_text, multiline_scalar_delimiter)) {
+        multiline_scalar_chunks[++multiline_scalar_chunk_count] = "\n" raw
+        multiline_scalar_open = multiline_quote_step(raw, multiline_scalar_delimiter, multiline_scalar_open)
+        if (!multiline_scalar_open) {
             if (inplace_mode) {
                 source_multiline_scalar_end[multiline_scalar_line] = source_line
             }
-            process_line(multiline_scalar_text, multiline_scalar_line)
+            joined = codec_join_chunks(multiline_scalar_chunks, multiline_scalar_chunk_count)
+            for (i = 1; i <= multiline_scalar_chunk_count; i++) delete multiline_scalar_chunks[i]
+            multiline_scalar_chunk_count = 0
             multiline_scalar_active = 0
-            multiline_scalar_text = ""
+            process_line(joined, multiline_scalar_line)
         }
         return
     }
@@ -1061,9 +1217,7 @@ function yaml_feed_line(raw, source_line, strict_indent,    prefix, trimmed, fir
             return
         }
         if (multiline_flow_comment_break) {
-            previous = trim(multiline_flow_text)
-            previous = substr(previous, length(previous), 1)
-            if (previous != "," && first != "," && first != "}" && first != "]") {
+            if (multiline_flow_last_char != "," && first != "," && first != "}" && first != "]") {
                 fail("flow entries separated by a comment require a comma on line " source_line)
             }
             multiline_flow_comment_break = 0
@@ -1072,21 +1226,91 @@ function yaml_feed_line(raw, source_line, strict_indent,    prefix, trimmed, fir
         if (trim(clean) == "") {
             return
         }
-        flow_position_bind_pending(length(multiline_flow_text) + 2)
-        flow_position_append(raw, clean, source_line)
-        multiline_flow_text = multiline_flow_text " " clean
-        if (flow_balance(multiline_flow_text) <= 0) {
+        flow_position_bind_pending(multiline_flow_total_len + 2)
+        flow_position_append(raw, clean, source_line, multiline_flow_total_len)
+        multiline_flow_chunks[++multiline_flow_chunk_count] = " " clean
+        multiline_flow_total_len += length(clean) + 1
+        multiline_flow_last_char = substr(clean, length(clean), 1)
+        flow_balance_step(" " clean)
+        if (mflow_braces + mflow_brackets <= 0) {
             if (inplace_mode) {
                 source_multiline_flow_end[multiline_flow_line] = source_line
             }
-            process_line(multiline_flow_text, multiline_flow_line)
-            flow_position_clear()
+            joined = codec_join_chunks(multiline_flow_chunks, multiline_flow_chunk_count)
+            for (i = 1; i <= multiline_flow_chunk_count; i++) delete multiline_flow_chunks[i]
+            multiline_flow_chunk_count = 0
             multiline_flow_active = 0
-            multiline_flow_text = ""
+            multiline_flow_reentry = 1
+            process_line(joined, multiline_flow_line)
+            multiline_flow_reentry = 0
+            flow_position_clear()
         }
         return
     }
     process_line(raw, source_line)
+}
+
+function multiline_quote_step(value, quote, open,    i, len, char, escaped) {
+    escaped = 0
+    len = length(value)
+    for (i = 1; i <= len; i++) {
+        char = substr(value, i, 1)
+        if (quote == "\"" && open && escaped) {
+            escaped = 0
+            continue
+        }
+        if (quote == "\"" && open && char == "\\") {
+            escaped = 1
+            continue
+        }
+        if (char == quote) {
+            if (quote == SQ && open && substr(value, i + 1, 1) == quote) {
+                i++
+                continue
+            }
+            open = !open
+        }
+    }
+    return open
+}
+
+function flow_balance_step(value,    i, len, char, previous) {
+    len = length(value)
+    for (i = 1; i <= len; i++) {
+        char = substr(value, i, 1)
+        previous = i > 1 ? substr(value, i - 1, 1) : " "
+        if (mflow_escaped) {
+            mflow_escaped = 0
+            continue
+        }
+        if (mflow_quote == "\"" && char == "\\") {
+            mflow_escaped = 1
+            continue
+        }
+        if (mflow_quote != "") {
+            if (mflow_quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
+                i++
+                continue
+            }
+            if (char == mflow_quote) {
+                mflow_quote = ""
+            }
+            continue
+        }
+        if (char == "\"" || char == SQ) {
+            mflow_quote = char
+        } else if (char == "#" && (i == 1 || previous ~ /[[:space:]]/)) {
+            break
+        } else if (char == "{") {
+            mflow_braces++
+        } else if (char == "}") {
+            mflow_braces--
+        } else if (char == "[") {
+            mflow_brackets++
+        } else if (char == "]") {
+            mflow_brackets--
+        }
+    }
 }
 
 function quote_is_open(value, quote,    i, char, escaped) {
@@ -1179,47 +1403,112 @@ function multiline_scalar_quote(raw,    first_line, indent, text, clean, separat
     return quote_is_open(candidate, quote) ? quote : ""
 }
 
-function flow_balance(value,    i, char, quote, escaped, braces, brackets, previous) {
+function flow_balance(value,    i, len, char, quote, escaped, braces, brackets, previous, chunks, cn, ci, chunk, clen, next_c, first, last, inner) {
     if (!index(value, "[") && !index(value, "{")) {
         return 0
+    }
+    len = length(value)
+    first = substr(value, 1, 1)
+    last = substr(value, len, 1)
+    if ((first == "{" && last == "}") || (first == "[" && last == "]")) {
+        inner = substr(value, 2, len - 2)
+        if (!index(inner, "{") && !index(inner, "}") && !index(inner, "[") && !index(inner, "]") &&
+            !index(inner, "\"") && !index(inner, SQ) && !index(inner, "#")) {
+            return 0
+        }
     }
     quote = ""
     escaped = 0
     braces = 0
     brackets = 0
-    for (i = 1; i <= length(value); i++) {
-        char = substr(value, i, 1)
-        previous = i > 1 ? substr(value, i - 1, 1) : ""
-        if (escaped) {
-            escaped = 0
-            continue
-        }
-        if (quote == "\"" && char == "\\") {
-            escaped = 1
-            continue
-        }
-        if (quote != "") {
-            if (quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
-                i++
+    if (len <= 512) {
+        for (i = 1; i <= len; i++) {
+            char = substr(value, i, 1)
+            previous = i > 1 ? substr(value, i - 1, 1) : ""
+            if (escaped) {
+                escaped = 0
                 continue
             }
-            if (char == quote) {
-                quote = ""
+            if (quote == "\"" && char == "\\") {
+                escaped = 1
+                continue
             }
-            continue
+            if (quote != "") {
+                if (quote == SQ && char == SQ && substr(value, i + 1, 1) == SQ) {
+                    i++
+                    continue
+                }
+                if (char == quote) {
+                    quote = ""
+                }
+                continue
+            }
+            if (char == "\"" || char == SQ) {
+                quote = char
+            } else if (char == "#" && (i == 1 || previous ~ /[[:space:]]/)) {
+                break
+            } else if (char == "{") {
+                braces++
+            } else if (char == "}") {
+                braces--
+            } else if (char == "[") {
+                brackets++
+            } else if (char == "]") {
+                brackets--
+            }
         }
-        if (char == "\"" || char == SQ) {
-            quote = char
-        } else if (char == "#" && (i == 1 || previous ~ /[[:space:]]/)) {
-            break
-        } else if (char == "{") {
-            braces++
-        } else if (char == "}") {
-            braces--
-        } else if (char == "[") {
-            brackets++
-        } else if (char == "]") {
-            brackets--
+        return braces + brackets
+    }
+    cn = codec_slice_chunks_into(value, chunks, 0)
+    previous = ""
+    for (ci = 1; ci <= cn; ci++) {
+        chunk = chunks[ci]
+        clen = length(chunk)
+        for (i = 1; i <= clen; i++) {
+            char = substr(chunk, i, 1)
+            if (escaped) {
+                escaped = 0
+                previous = char
+                continue
+            }
+            if (quote == "\"" && char == "\\") {
+                escaped = 1
+                previous = char
+                continue
+            }
+            if (quote != "") {
+                if (quote == SQ && char == SQ) {
+                    next_c = (i < clen) ? substr(chunk, i + 1, 1) : (ci < cn ? substr(chunks[ci + 1], 1, 1) : "")
+                    if (next_c == SQ) {
+                        if (i < clen) {
+                            i++
+                        } else {
+                            chunks[ci + 1] = substr(chunks[ci + 1], 2)
+                        }
+                        previous = SQ
+                        continue
+                    }
+                }
+                if (char == quote) {
+                    quote = ""
+                }
+                previous = char
+                continue
+            }
+            if (char == "\"" || char == SQ) {
+                quote = char
+            } else if (char == "#" && (previous == "" || previous ~ /[[:space:]]/)) {
+                return braces + brackets
+            } else if (char == "{") {
+                braces++
+            } else if (char == "}") {
+                braces--
+            } else if (char == "[") {
+                brackets++
+            } else if (char == "]") {
+                brackets--
+            }
+            previous = char
         }
     }
     return braces + brackets

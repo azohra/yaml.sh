@@ -1,15 +1,42 @@
-function expression_evaluate_collections(kind, expression, input,    output, middle, single, node, resolved, child, i, j, k, collection, key, predicate, matched, argument_stream, argument, result_node, merge_free, count, entry_key, entry_val, existing, sort_nodes, sort_keys, sort_order, add_kind, add_type, add_num, add_str, add_first, add_seen, elem) {
+function expression_evaluate_collections(kind, expression, input,    output, middle, single, node, resolved, child, i, j, k, collection, key, predicate, matched, argument_stream, argument, result_node, merge_free, count, entry_key, entry_val, existing, sort_nodes, sort_keys, sort_order, add_kind, add_type, add_num, add_str, add_first, add_seen, elem, share_ok, fast_arg, batch_in, item_expr) {
     output = expression_stream_new()
     if (kind == "map" || kind == "map_values") {
+        share_ok = readonly_share_safe && !has_any_anchor
+        item_expr = expression_left[expression]
         for (i = 1; i <= expression_stream_count[input]; i++) {
             resolved = expression_require_collection(expression_stream_node[input, i], kind)
             result_node = new_node(kind == "map" ? "sequence" : node_kind[resolved], 0, "", "", "")
             if (node_kind[resolved] == "sequence") {
-                for (j = 1; j <= sequence_count[resolved]; j++) {
-                    single = expression_stream_single(sequence_child[resolved, j])
-                    argument_stream = expression_evaluate(expression_left[expression], single)
-                    for (collection = 1; collection <= expression_stream_count[argument_stream]; collection++) {
-                        add_sequence(result_node, expression_clone_node(expression_stream_node[argument_stream, collection]), 0)
+                count = sequence_count[resolved]
+                if (kind == "map" && count > 1 && expression_distributes(item_expr)) {
+                    batch_in = expression_stream_new()
+                    for (j = 1; j <= count; j++) {
+                        expression_stream_node[batch_in, j] = sequence_child[resolved, j]
+                    }
+                    expression_stream_count[batch_in] = count
+                    argument_stream = expression_evaluate(item_expr, batch_in)
+                    matched = expression_stream_count[argument_stream]
+                    if (share_ok) {
+                        for (collection = 1; collection <= matched; collection++) {
+                            sequence_child[result_node, collection] = resolve_alias(expression_stream_node[argument_stream, collection])
+                        }
+                        sequence_count[result_node] = matched
+                    } else {
+                        for (collection = 1; collection <= matched; collection++) {
+                            add_sequence(result_node, expression_clone_node(expression_stream_node[argument_stream, collection]), 0)
+                        }
+                    }
+                } else {
+                    for (j = 1; j <= count; j++) {
+                        single = expression_stream_single(sequence_child[resolved, j])
+                        argument_stream = expression_evaluate(item_expr, single)
+                        for (collection = 1; collection <= expression_stream_count[argument_stream]; collection++) {
+                            if (share_ok) {
+                                sequence_child[result_node, ++sequence_count[result_node]] = resolve_alias(expression_stream_node[argument_stream, collection])
+                            } else {
+                                add_sequence(result_node, expression_clone_node(expression_stream_node[argument_stream, collection]), 0)
+                            }
+                        }
                     }
                 }
             } else {
@@ -23,13 +50,17 @@ function expression_evaluate_collections(kind, expression, input,    output, mid
                 for (j = 1; j <= count; j++) {
                     key = merge_free ? mapping_key[resolved, j] : collection_key[collection, j]
                     single = expression_stream_single(merge_free ? mapping_child[resolved, j] : mapping_lookup(resolved, key))
-                    argument_stream = expression_evaluate(expression_left[expression], single)
+                    argument_stream = expression_evaluate(item_expr, single)
                     if (kind == "map") {
                         for (matched = 1; matched <= expression_stream_count[argument_stream]; matched++) {
-                            add_sequence(result_node, expression_clone_node(expression_stream_node[argument_stream, matched]), 0)
+                            if (share_ok) {
+                                sequence_child[result_node, ++sequence_count[result_node]] = resolve_alias(expression_stream_node[argument_stream, matched])
+                            } else {
+                                add_sequence(result_node, expression_clone_node(expression_stream_node[argument_stream, matched]), 0)
+                            }
                         }
                     } else if (expression_stream_count[argument_stream]) {
-                        add_mapping(result_node, key, expression_clone_node(expression_stream_node[argument_stream, 1]), 0, 0)
+                        add_mapping(result_node, key, share_ok ? resolve_alias(expression_stream_node[argument_stream, 1]) : expression_clone_node(expression_stream_node[argument_stream, 1]), 0, 0)
                     }
                 }
             }
@@ -184,9 +215,16 @@ function expression_evaluate_collections(kind, expression, input,    output, mid
             argument = 0
             for (j = 1; j <= sequence_count[node]; j++) {
                 result_node = sequence_child[node, j]
-                single = expression_stream_single(result_node)
-                argument_stream = expression_evaluate(expression_left[expression], single)
-                key = expression_stream_first_or_null(argument_stream)
+                fast_arg = expression_eval_single_fast(expression_left[expression], result_node)
+                if (fast_arg > 0) {
+                    key = fast_arg
+                } else if (fast_arg == 0) {
+                    key = expression_null()
+                } else {
+                    single = expression_stream_single(result_node)
+                    argument_stream = expression_evaluate(expression_left[expression], single)
+                    key = expression_stream_first_or_null(argument_stream)
+                }
                 if (!child || (kind == "min_by" && expression_sort_less(key, argument)) ||
                     (kind == "max_by" && expression_sort_less(argument, key))) {
                     child = result_node
@@ -207,9 +245,16 @@ function expression_evaluate_collections(kind, expression, input,    output, mid
             matched = 0
             for (j = 1; j <= sequence_count[node]; j++) {
                 child = sequence_child[node, j]
-                single = expression_stream_single(child)
-                argument_stream = expression_evaluate(expression_left[expression], single)
-                argument = expression_stream_first_or_null(argument_stream)
+                fast_arg = expression_eval_single_fast(expression_left[expression], child)
+                if (fast_arg > 0) {
+                    argument = fast_arg
+                } else if (fast_arg == 0) {
+                    argument = expression_null()
+                } else {
+                    single = expression_stream_single(child)
+                    argument_stream = expression_evaluate(expression_left[expression], single)
+                    argument = expression_stream_first_or_null(argument_stream)
+                }
                 if (kind == "unique_by") {
                     key = middle SUBSEP expression_fingerprint(argument)
                     if (!(key in expression_unique_seen)) {

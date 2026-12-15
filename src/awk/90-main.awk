@@ -71,6 +71,16 @@ BEGIN {
     if (unwrap_scalar_mode == "") {
         unwrap_scalar_mode = 1
     }
+    query_lower = tolower(query)
+    need_positions = inplace_mode || explain_mode || output_mode == "line" || output_mode == "ast" || output_mode == "events" || (query_lower ~ /(line|column|key|eval)/)
+    need_style = !unwrap_scalar_mode || inplace_mode || explain_mode || output_mode == "yaml" || output_mode == "ast" || output_mode == "events" || (query_lower ~ /(style|yaml|to_string|eval)/)
+    need_parent_edge = inplace_mode || explain_mode || (query_lower ~ /(path|key|eval)/)
+    readonly_share_safe = !inplace_mode && !explain_mode && !need_positions && !need_parent_edge && \
+        patch_file == "" && merge_patch_file == "" && \
+        query_lower !~ /(^|[^=!<>])=($|[^=])/ && \
+        query_lower !~ /\.\./ && \
+        query_lower !~ /(^|[^a-z0-9_])(del|delpaths|setpath|parent|root|path|key|eval|apply_patch|merge_patch|with|anchor|alias|style|comment)([^a-z0-9_]|$)/
+    need_scalar_parent = !readonly_share_safe || eval_all_mode
     presentation_possible = 1
     current_input_file_index = input_file_index + 0
     current_input_filename = input_filename
@@ -169,6 +179,349 @@ BEGIN {
     if (inplace_mode) {
         raw_input_line[NR] = $0
     }
+    if (!block_active && !multiline_scalar_active && !multiline_flow_active &&
+        !document_ended && !explicit_key_count && parser_pending_comment == "" && !plain_is_root &&
+        match($0, /[^ ]/)) {
+        _fpos = RSTART
+        _find = _fpos - 1
+        if (!(plain_node && _find > plain_base_indent)) {
+            if (substr($0, _fpos, 2) == "- ") {
+                if (index($0, ":")) {
+                    _fcol = 0
+                    _fquoted = 0
+                    if ($0 ~ /^ *- [A-Za-z0-9_][A-Za-z0-9_.-]*: [A-Za-z0-9_\/.+~-]([A-Za-z0-9_\/.+~=,()@ -]*[A-Za-z0-9_\/.+~=,()@-])?$/) {
+                        _fcol = index($0, ": ")
+                        _fv = substr($0, _fcol + 2)
+                        if (substr(_fv, 1, 2) == "- ") _fcol = 0
+                    } else if (!index($0, "\\") && $0 ~ /^ *- [A-Za-z0-9_][A-Za-z0-9_.-]*: "[^"]*"$/) {
+                        _fcol = index($0, ": ")
+                        _fv = substr($0, _fcol + 3, length($0) - _fcol - 3)
+                        _fquoted = 1
+                    }
+                    if (_fcol) {
+                        _fok = 1
+                        while (ctx_sp > 0 && ctx_indent[ctx_sp] > _find) {
+                            if (ctx_node[ctx_sp] == plain_node) plain_node = 0
+                            ctx_sp--
+                        }
+                        while (list_sp > 0 && list_indent[list_sp] > _find) list_sp--
+                        if (list_sp > 0 && list_indent[list_sp] == _find) {
+                            _fseq = list_node_stk[list_sp]
+                        } else {
+                            if (ctx_sp > 0 && ctx_indent[ctx_sp] == _find) _fseq = ctx_node[ctx_sp]
+                            else if (ctx_sp > 0) _fseq = ctx_node[ctx_sp]
+                            else _fseq = (document_index in document_root) ? document_root[document_index] : ensure_root("sequence", NR)
+                            if (node_kind[_fseq] == "pending") ensure_container(_fseq, "sequence", NR)
+                            else if (node_kind[_fseq] != "sequence") _fok = 0
+                        }
+                        if (_fok && (!(_fseq in container_entry_indent) || container_entry_indent[_fseq] == _find)) {
+                            if (max_nodes > 0 && node_count + 2 > max_nodes) fail("node limit exceeded (max " max_nodes ")")
+                            if (max_depth > 0 && node_depth[_fseq] + 2 > max_depth) fail("collection depth limit exceeded (max " max_depth ")")
+                            if (list_sp == 0 || list_indent[list_sp] != _find) {
+                                container_entry_indent[_fseq] = _find
+                                list_indent[++list_sp] = _find
+                                list_node_stk[list_sp] = _fseq
+                            }
+                            _fm = ++node_count
+                            node_kind[_fm] = "mapping"
+                            node_depth[_fm] = node_depth[_fseq] + 1
+                            if (need_positions) {
+                                node_line[_fm] = NR
+                                node_indent[_fm] = _find
+                                node_column[_fm] = _find + 3
+                            }
+                            if (document_index != file_document_offset) node_document[_fm] = document_index - file_document_offset
+                            if (combined_files_mode) { node_file_index[_fm] = current_input_file_index; node_filename[_fm] = current_input_filename }
+                            _fe = ++sequence_count[_fseq]
+                            sequence_child[_fseq, _fe] = _fm
+                            node_parent[_fm] = _fseq
+                            if (need_parent_edge) node_parent_edge[_fm] = "index " (_fe - 1)
+                            container_entry_indent[_fm] = _find + 2
+                            last_fast_map = _fm
+                            last_fast_map_indent = _find + 2
+                            _fk = substr($0, _fpos + 2, _fcol - _fpos - 2)
+                            _fc = ++node_count
+                            node_kind[_fc] = "scalar"
+                            node_value[_fc] = _fv
+                            if (_fquoted) {
+                                node_type[_fc] = "string"
+                                if (need_style) { node_style[_fc] = "double"; has_any_style = 1 }
+                            } else {
+                                _fc1 = substr(_fv, 1, 1)
+                                if (_fc1 >= "0" && _fc1 <= "9") {
+                                    node_type[_fc] = (_fv ~ /^(0|[1-9][0-9]*)$/) ? "int" : scalar_type(_fv, "", _fv)
+                                } else if (_fv == "true" || _fv == "false") node_type[_fc] = "bool"
+                                else if (_fv == "null" || _fv == "~") node_type[_fc] = "null"
+                                else if (_fc1 == "+" || _fc1 == "-" || _fc1 == ".") node_type[_fc] = scalar_type(_fv, "", _fv)
+                                else if (length(_fv) <= 5 && index("nNtTfF", _fc1)) node_type[_fc] = scalar_type(_fv, "", _fv)
+                                else node_type[_fc] = "string"
+                            }
+                            if (need_positions) {
+                                node_line[_fc] = NR
+                                node_indent[_fc] = _find + 2
+                                node_column[_fc] = _fcol + 2
+                                node_key_column[_fc] = _find + 3
+                                node_key_line[_fc] = NR
+                            }
+                            if (document_index != file_document_offset) node_document[_fc] = document_index - file_document_offset
+                            if (combined_files_mode) { node_file_index[_fc] = current_input_file_index; node_filename[_fc] = current_input_filename }
+                            mapping_count[_fm] = 1
+                            mapping_key[_fm, 1] = _fk
+                            mapping_child[_fm, 1] = _fc
+                            mapping_direct[_fm, _fk] = _fc
+                            if (need_scalar_parent) node_parent[_fc] = _fm
+                            if (need_parent_edge || has_any_comment) node_parent_edge[_fc] = "key " _fk
+                            if (ctx_sp > 0 && ctx_indent[ctx_sp] == _find) ctx_node[ctx_sp] = _fm
+                            else { ctx_indent[++ctx_sp] = _find; ctx_node[ctx_sp] = _fm }
+                            if (!_fquoted) {
+                                ctx_indent[++ctx_sp] = _find + 2
+                                ctx_node[ctx_sp] = _fc
+                                plain_node = _fc
+                                plain_base_indent = _find + 2
+                                plain_last_line = NR
+                            } else {
+                                plain_node = 0
+                            }
+                            parser_last_content_node = _fc
+                            parser_last_content_is_key = 1
+                            next
+                        }
+                    }
+                } else {
+                    _fquoted = 0
+                    _fhit = 0
+                    if ($0 ~ /^ *- [A-Za-z0-9_\/.+~]([A-Za-z0-9_\/.+~=,()@ -]*[A-Za-z0-9_\/.+~=,()@-])?$/) {
+                        _fv = substr($0, _fpos + 2)
+                        _fhit = 1
+                    } else if (!index($0, "\\") && $0 ~ /^ *- "[^"]*"$/) {
+                        _fv = substr($0, _fpos + 3, length($0) - _fpos - 3)
+                        _fquoted = 1
+                        _fhit = 1
+                    }
+                    if (_fhit) {
+                        while (ctx_sp > 0 && ctx_indent[ctx_sp] > _find) {
+                            if (ctx_node[ctx_sp] == plain_node) plain_node = 0
+                            ctx_sp--
+                        }
+                        while (list_sp > 0 && list_indent[list_sp] > _find) list_sp--
+                        if (list_sp > 0 && list_indent[list_sp] == _find) {
+                            _fseq = list_node_stk[list_sp]
+                            _fok = 2
+                        } else {
+                            _fok = 1
+                            if (ctx_sp > 0) _fseq = ctx_node[ctx_sp]
+                            else _fseq = (document_index in document_root) ? document_root[document_index] : ensure_root("sequence", NR)
+                            if (node_kind[_fseq] == "pending") ensure_container(_fseq, "sequence", NR)
+                            else if (node_kind[_fseq] != "sequence") _fok = 0
+                            if (_fok && (_fseq in container_entry_indent) && container_entry_indent[_fseq] != _find) _fok = 0
+                            if (_fok) {
+                                if (max_depth > 0 && node_depth[_fseq] + 1 > max_depth) fail("collection depth limit exceeded (max " max_depth ")")
+                                container_entry_indent[_fseq] = _find
+                                list_indent[++list_sp] = _find
+                                list_node_stk[list_sp] = _fseq
+                            }
+                        }
+                        if (_fok) {
+                            if (max_nodes > 0 && node_count >= max_nodes) fail("node limit exceeded (max " max_nodes ")")
+                            _fc = ++node_count
+                            node_kind[_fc] = "scalar"
+                            node_value[_fc] = _fv
+                            if (_fquoted) {
+                                node_type[_fc] = "string"
+                                if (need_style) { node_style[_fc] = "double"; has_any_style = 1 }
+                            } else {
+                                _fc1 = substr(_fv, 1, 1)
+                                if (_fc1 >= "0" && _fc1 <= "9") {
+                                    node_type[_fc] = (_fv ~ /^(0|[1-9][0-9]*)$/) ? "int" : scalar_type(_fv, "", _fv)
+                                } else if (_fv == "true" || _fv == "false") node_type[_fc] = "bool"
+                                else if (_fv == "null" || _fv == "~") node_type[_fc] = "null"
+                                else if (_fc1 == "+" || _fc1 == "-" || _fc1 == ".") node_type[_fc] = scalar_type(_fv, "", _fv)
+                                else if (length(_fv) <= 5 && index("nNtTfF", _fc1)) node_type[_fc] = scalar_type(_fv, "", _fv)
+                                else node_type[_fc] = "string"
+                            }
+                            if (need_positions) {
+                                node_line[_fc] = NR
+                                node_indent[_fc] = _find
+                                node_column[_fc] = _find + 3
+                            }
+                            if (document_index != file_document_offset) node_document[_fc] = document_index - file_document_offset
+                            if (combined_files_mode) { node_file_index[_fc] = current_input_file_index; node_filename[_fc] = current_input_filename }
+                            _fe = ++sequence_count[_fseq]
+                            sequence_child[_fseq, _fe] = _fc
+                            if (need_scalar_parent) node_parent[_fc] = _fseq
+                            if (need_parent_edge) node_parent_edge[_fc] = "index " (_fe - 1)
+                            if (!_fquoted) {
+                                if (ctx_sp > 0 && ctx_indent[ctx_sp] == _find) ctx_node[ctx_sp] = _fc
+                                else { ctx_indent[++ctx_sp] = _find; ctx_node[ctx_sp] = _fc }
+                                plain_node = _fc
+                                plain_base_indent = _find
+                                plain_last_line = NR
+                            } else {
+                                if (ctx_sp > 0 && ctx_indent[ctx_sp] == _find) {
+                                    if (ctx_node[ctx_sp] == plain_node) plain_node = 0
+                                    ctx_sp--
+                                }
+                                plain_node = 0
+                            }
+                            parser_last_content_node = _fc
+                            parser_last_content_is_key = 0
+                            next
+                        }
+                    }
+                }
+            } else if (index($0, ":")) {
+                if (substr($0, length($0), 1) == ":") {
+                    if ($0 ~ /^ *[A-Za-z0-9_][A-Za-z0-9_.-]*:$/) {
+                        _fok = 1
+                        while (ctx_sp > 0 && ctx_indent[ctx_sp] > _find) {
+                            if (ctx_node[ctx_sp] == plain_node) plain_node = 0
+                            ctx_sp--
+                        }
+                        while (list_sp > 0 && list_indent[list_sp] > _find) list_sp--
+                        if (ctx_sp > 0 && ctx_indent[ctx_sp] < _find) _fp = ctx_node[ctx_sp]
+                        else if (ctx_sp > 1) _fp = ctx_node[ctx_sp - 1]
+                        else _fp = 0
+                        if (!_fp) {
+                            _fp = (document_index in document_root) ? document_root[document_index] : ensure_root("mapping", NR)
+                        }
+                        if (node_kind[_fp] == "pending") ensure_container(_fp, "mapping", NR)
+                        else if (node_kind[_fp] != "mapping") _fok = 0
+                        if (_fok && (!(_fp in container_entry_indent) || container_entry_indent[_fp] == _find)) {
+                            _fk = substr($0, _fpos, length($0) - _fpos)
+                            _fsk = _fp SUBSEP _fk
+                            if (!(_fsk in mapping_direct) && (!has_any_merge || !(_fp in mapping_has_merge) || !(_fsk in mapping_merge_seen))) {
+                                if (max_nodes > 0 && node_count >= max_nodes) fail("node limit exceeded (max " max_nodes ")")
+                                if (max_depth > 0 && node_depth[_fp] + 1 > max_depth) fail("collection depth limit exceeded (max " max_depth ")")
+                                container_entry_indent[_fp] = _find
+                                last_fast_map = _fp
+                                last_fast_map_indent = _find
+                                _fc = ++node_count
+                                node_kind[_fc] = "pending"
+                                node_depth[_fc] = node_depth[_fp] + 1
+                                node_indent[_fc] = _find
+                                pending_nodes[++pending_node_count] = _fc
+                                if (need_positions) {
+                                    node_line[_fc] = NR
+                                    node_column[_fc] = length($0) + 1
+                                    node_key_column[_fc] = _find + 1
+                                    node_key_line[_fc] = NR
+                                }
+                                if (document_index != file_document_offset) node_document[_fc] = document_index - file_document_offset
+                                if (combined_files_mode) { node_file_index[_fc] = current_input_file_index; node_filename[_fc] = current_input_filename }
+                                _fe = ++mapping_count[_fp]
+                                mapping_key[_fp, _fe] = _fk
+                                mapping_child[_fp, _fe] = _fc
+                                mapping_direct[_fsk] = _fc
+                                node_parent[_fc] = _fp
+                                if (need_parent_edge || has_any_comment) node_parent_edge[_fc] = "key " _fk
+                                if (list_sp > 0 && list_indent[list_sp] == _find) list_sp--
+                                if (ctx_sp > 0 && ctx_indent[ctx_sp] == _find) ctx_node[ctx_sp] = _fc
+                                else { ctx_indent[++ctx_sp] = _find; ctx_node[ctx_sp] = _fc }
+                                plain_node = 0
+                                parser_last_content_node = _fc
+                                parser_last_content_is_key = 1
+                                next
+                            }
+                        }
+                    }
+                } else {
+                    _fcol = 0
+                    _fquoted = 0
+                    if ($0 ~ /^ *[A-Za-z0-9_][A-Za-z0-9_.-]*: [A-Za-z0-9_\/.+~-]([A-Za-z0-9_\/.+~=,()@ -]*[A-Za-z0-9_\/.+~=,()@-])?$/) {
+                        _fcol = index($0, ": ")
+                        _fv = substr($0, _fcol + 2)
+                        if (substr(_fv, 1, 2) == "- ") _fcol = 0
+                    } else if (!index($0, "\\") && $0 ~ /^ *[A-Za-z0-9_][A-Za-z0-9_.-]*: "[^"]*"$/) {
+                        _fcol = index($0, ": ")
+                        _fv = substr($0, _fcol + 3, length($0) - _fcol - 3)
+                        _fquoted = 1
+                    }
+                    if (_fcol) {
+                        while (ctx_sp > 0 && ctx_indent[ctx_sp] > _find) {
+                            if (ctx_node[ctx_sp] == plain_node) plain_node = 0
+                            ctx_sp--
+                        }
+                        while (list_sp > 0 && list_indent[list_sp] > _find) list_sp--
+                        if (ctx_sp > 0 && ctx_indent[ctx_sp] < _find) _fp = ctx_node[ctx_sp]
+                        else if (ctx_sp > 1) _fp = ctx_node[ctx_sp - 1]
+                        else _fp = 0
+                        if (_fp && _fp == last_fast_map && _find == last_fast_map_indent) {
+                            _fok = 2
+                        } else {
+                            _fok = 1
+                            if (!_fp) {
+                                _fp = (document_index in document_root) ? document_root[document_index] : ensure_root("mapping", NR)
+                            }
+                            if (node_kind[_fp] == "pending") ensure_container(_fp, "mapping", NR)
+                            else if (node_kind[_fp] != "mapping") _fok = 0
+                            if (_fok && (_fp in container_entry_indent) && container_entry_indent[_fp] != _find) _fok = 0
+                            if (_fok) {
+                                if (max_depth > 0 && node_depth[_fp] + 1 > max_depth) fail("collection depth limit exceeded (max " max_depth ")")
+                                container_entry_indent[_fp] = _find
+                                last_fast_map = _fp
+                                last_fast_map_indent = _find
+                            }
+                        }
+                        if (_fok) {
+                            _fk = substr($0, _fpos, _fcol - _fpos)
+                            _fsk = _fp SUBSEP _fk
+                            if (!(_fsk in mapping_direct) && (!has_any_merge || !(_fp in mapping_has_merge) || !(_fsk in mapping_merge_seen))) {
+                                if (max_nodes > 0 && node_count >= max_nodes) fail("node limit exceeded (max " max_nodes ")")
+                                _fc = ++node_count
+                                node_kind[_fc] = "scalar"
+                                node_value[_fc] = _fv
+                                if (_fquoted) {
+                                    node_type[_fc] = "string"
+                                    if (need_style) { node_style[_fc] = "double"; has_any_style = 1 }
+                                } else {
+                                    _fc1 = substr(_fv, 1, 1)
+                                    if (_fc1 >= "0" && _fc1 <= "9") {
+                                        node_type[_fc] = (_fv ~ /^(0|[1-9][0-9]*)$/) ? "int" : scalar_type(_fv, "", _fv)
+                                    } else if (_fv == "true" || _fv == "false") node_type[_fc] = "bool"
+                                    else if (_fv == "null" || _fv == "~") node_type[_fc] = "null"
+                                    else if (_fc1 == "+" || _fc1 == "-" || _fc1 == ".") node_type[_fc] = scalar_type(_fv, "", _fv)
+                                    else if (length(_fv) <= 5 && index("nNtTfF", _fc1)) node_type[_fc] = scalar_type(_fv, "", _fv)
+                                    else node_type[_fc] = "string"
+                                }
+                                if (need_positions) {
+                                    node_line[_fc] = NR
+                                    node_indent[_fc] = _find
+                                    node_column[_fc] = _fcol + 2
+                                    node_key_column[_fc] = _find + 1
+                                    node_key_line[_fc] = NR
+                                }
+                                if (document_index != file_document_offset) node_document[_fc] = document_index - file_document_offset
+                                if (combined_files_mode) { node_file_index[_fc] = current_input_file_index; node_filename[_fc] = current_input_filename }
+                                _fe = ++mapping_count[_fp]
+                                mapping_key[_fp, _fe] = _fk
+                                mapping_child[_fp, _fe] = _fc
+                                mapping_direct[_fsk] = _fc
+                                if (need_scalar_parent) node_parent[_fc] = _fp
+                                if (need_parent_edge || has_any_comment) node_parent_edge[_fc] = "key " _fk
+                                if (list_sp > 0 && list_indent[list_sp] == _find) list_sp--
+                                if (!_fquoted) {
+                                    if (ctx_sp > 0 && ctx_indent[ctx_sp] == _find) ctx_node[ctx_sp] = _fc
+                                    else { ctx_indent[++ctx_sp] = _find; ctx_node[ctx_sp] = _fc }
+                                    plain_node = _fc
+                                    plain_base_indent = _find
+                                    plain_last_line = NR
+                                } else {
+                                    if (ctx_sp > 0 && ctx_indent[ctx_sp] == _find) {
+                                        if (ctx_node[ctx_sp] == plain_node) plain_node = 0
+                                        ctx_sp--
+                                    }
+                                    plain_node = 0
+                                }
+                                parser_last_content_node = _fc
+                                parser_last_content_is_key = 1
+                                next
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     yaml_feed_line($0, NR, 1)
 }
 
@@ -199,11 +552,7 @@ END {
         }
         flush_block()
         parser_flush_pending_foot()
-        for (pending_indent = 0; pending_indent <= max_indent; pending_indent++) {
-            if (explicit_key_valid[pending_indent]) {
-                add_explicit_null(pending_indent, NR + 1)
-            }
-        }
+        fail_pending_explicit_keys(NR + 1)
     }
     if (!exit_status && document_directive_pending[document_index]) {
         print "Error: directive requires a following document" > "/dev/stderr"

@@ -8,6 +8,7 @@ function codec_initialize(    i, char) {
     has_nul_char = (length(CHR_NUL) == 1)
     YAML_SPACES_64 = "                                                                "
     JSON_CTRL_RE = "["
+    JSON_STR_CTRL_RE = "["
     TOML_CTRL_RE = "["
     XML_CTRL_RE = "["
     for (i = 1; i <= 255; i++) {
@@ -15,6 +16,7 @@ function codec_initialize(    i, char) {
         codec_byte_value[char] = i
         if (i <= 31) {
             JSON_CTRL_RE = JSON_CTRL_RE char
+            JSON_STR_CTRL_RE = JSON_STR_CTRL_RE char
             if (i != 9 && i != 10 && i != 13) {
                 TOML_CTRL_RE = TOML_CTRL_RE char
                 XML_CTRL_RE = XML_CTRL_RE char
@@ -25,6 +27,7 @@ function codec_initialize(    i, char) {
         }
     }
     JSON_CTRL_RE = JSON_CTRL_RE "]"
+    JSON_STR_CTRL_RE = JSON_STR_CTRL_RE "]"
     TOML_CTRL_RE = TOML_CTRL_RE "]"
     XML_CTRL_RE = XML_CTRL_RE "]"
     for (i = 1; i <= length(codec_base64_alphabet); i++) {
@@ -38,128 +41,198 @@ function codec_byte(char) {
     return codec_byte_value[char] + 0
 }
 
-function codec_base64_encode(value,    result, i, first, second, third, remaining) {
-    result = ""
-    for (i = 1; i <= length(value); i += 3) {
-        remaining = length(value) - i + 1
-        first = codec_byte(substr(value, i, 1))
-        second = remaining > 1 ? codec_byte(substr(value, i + 1, 1)) : 0
-        third = remaining > 2 ? codec_byte(substr(value, i + 2, 1)) : 0
-        result = result substr(codec_base64_alphabet, int(first / 4) + 1, 1)
-        result = result substr(codec_base64_alphabet, ((first % 4) * 16 + int(second / 16)) + 1, 1)
-        result = result (remaining > 1 ? substr(codec_base64_alphabet, ((second % 16) * 4 + int(third / 64)) + 1, 1) : "=")
-        result = result (remaining > 2 ? substr(codec_base64_alphabet, (third % 64) + 1, 1) : "=")
+function codec_base64_encode(value,    in_chunks, cn, ci, chunk, clen, carry, out_chunks, oc, buf, i, first, second, third, remaining) {
+    if (value == "") return ""
+    cn = codec_slice_chunks_into(value, in_chunks, 0)
+    carry = ""
+    oc = 0
+    for (ci = 1; ci <= cn; ci++) {
+        chunk = carry in_chunks[ci]
+        clen = length(chunk)
+        carry = ""
+        if (ci < cn && clen % 3 != 0) {
+            carry = substr(chunk, clen - (clen % 3) + 1)
+            clen -= clen % 3
+        }
+        buf = ""
+        for (i = 1; i <= clen; i += 3) {
+            remaining = clen - i + 1
+            first = codec_byte(substr(chunk, i, 1))
+            second = remaining > 1 ? codec_byte(substr(chunk, i + 1, 1)) : 0
+            third = remaining > 2 ? codec_byte(substr(chunk, i + 2, 1)) : 0
+            buf = buf substr(codec_base64_alphabet, int(first / 4) + 1, 1) \
+                substr(codec_base64_alphabet, ((first % 4) * 16 + int(second / 16)) + 1, 1) \
+                (remaining > 1 ? substr(codec_base64_alphabet, ((second % 16) * 4 + int(third / 64)) + 1, 1) : "=") \
+                (remaining > 2 ? substr(codec_base64_alphabet, (third % 64) + 1, 1) : "=")
+        }
+        if (buf != "") out_chunks[++oc] = buf
     }
-    return result
+    return codec_join_chunks(out_chunks, oc)
 }
 
-function codec_base64_decode(value,    result, clean, i, first, second, third, fourth, char, padding, byte) {
+function codec_base64_decode(value,    clean, in_chunks, cn, ci, chunk, clen, carry, out_chunks, oc, buf, i, first, second, third, fourth, char, padding, byte) {
     clean = value
     gsub(/[[:space:]]/, "", clean)
     if (length(clean) % 4 != 0) fail("invalid base64 length")
-    result = ""
-    for (i = 1; i <= length(clean); i += 4) {
-        padding = 0
-        char = substr(clean, i, 1)
-        if (!(char in codec_base64_value)) fail("invalid base64 character")
-        first = codec_base64_value[char]
-        char = substr(clean, i + 1, 1)
-        if (!(char in codec_base64_value)) fail("invalid base64 character")
-        second = codec_base64_value[char]
-        char = substr(clean, i + 2, 1)
-        if (char == "=") {
-            third = 0
-            padding = 2
-        } else {
+    if (clean == "") return ""
+    cn = codec_slice_chunks_into(clean, in_chunks, 0)
+    carry = ""
+    oc = 0
+    for (ci = 1; ci <= cn; ci++) {
+        chunk = carry in_chunks[ci]
+        clen = length(chunk)
+        carry = ""
+        if (ci < cn && clen % 4 != 0) {
+            carry = substr(chunk, clen - (clen % 4) + 1)
+            clen -= clen % 4
+        }
+        buf = ""
+        for (i = 1; i <= clen; i += 4) {
+            padding = 0
+            char = substr(chunk, i, 1)
             if (!(char in codec_base64_value)) fail("invalid base64 character")
-            third = codec_base64_value[char]
-        }
-        char = substr(clean, i + 3, 1)
-        if (char == "=") {
-            fourth = 0
-            if (!padding) padding = 1
-        } else {
-            if (padding || !(char in codec_base64_value)) fail("invalid base64 padding")
-            fourth = codec_base64_value[char]
-        }
-        if (padding && i + 3 != length(clean)) fail("base64 padding must end the input")
-        if (padding == 2 && second % 16) fail("invalid base64 padding bits")
-        if (padding == 1 && third % 4) fail("invalid base64 padding bits")
-        byte = first * 4 + int(second / 16)
-        if (!byte) fail("decoded base64 contains a NUL byte")
-        result = result sprintf("%c", byte)
-        if (padding < 2) {
-            byte = (second % 16) * 16 + int(third / 4)
-            if (!byte) fail("decoded base64 contains a NUL byte")
-            result = result sprintf("%c", byte)
-        }
-        if (!padding) {
-            byte = (third % 4) * 64 + fourth
-            if (!byte) fail("decoded base64 contains a NUL byte")
-            result = result sprintf("%c", byte)
-        }
-    }
-    return result
-}
-
-function codec_uri_encode(value,    result, i, char, byte) {
-    result = ""
-    for (i = 1; i <= length(value); i++) {
-        char = substr(value, i, 1)
-        if (char ~ /^[A-Za-z0-9_.~-]$/) {
-            result = result char
-        } else if (char == " ") {
-            result = result "+"
-        } else {
-            byte = codec_byte(char)
-            result = result "%" substr(codec_hex, int(byte / 16) + 1, 1) substr(codec_hex, (byte % 16) + 1, 1)
-        }
-    }
-    return result
-}
-
-function codec_uri_decode(value,    result, i, char, digits, byte) {
-    result = ""
-    for (i = 1; i <= length(value); i++) {
-        char = substr(value, i, 1)
-        if (char == "+") {
-            result = result " "
-        } else if (char == "%") {
-            digits = substr(value, i + 1, 2)
-            if (length(digits) != 2 || digits !~ /^[0-9A-Fa-f][0-9A-Fa-f]$/) fail("invalid URI escape")
-            byte = base_integer(digits, 16) + 0
-            if (!byte) fail("decoded URI contains a NUL byte")
-            result = result sprintf("%c", byte)
-            i += 2
-        } else {
-            result = result char
-        }
-    }
-    return result
-}
-
-function codec_shell_encode(value,    quote, result, quoted, i, char) {
-    quote = SQ
-    result = ""
-    for (i = 1; i <= length(value); i++) {
-        char = substr(value, i, 1)
-        if (char == quote) {
-            if (quoted) {
-                result = result quote
-                quoted = 0
+            first = codec_base64_value[char]
+            char = substr(chunk, i + 1, 1)
+            if (!(char in codec_base64_value)) fail("invalid base64 character")
+            second = codec_base64_value[char]
+            char = substr(chunk, i + 2, 1)
+            if (char == "=") {
+                third = 0
+                padding = 2
+            } else {
+                if (!(char in codec_base64_value)) fail("invalid base64 character")
+                third = codec_base64_value[char]
             }
-            result = result "\\" quote
-        } else if (quoted) {
-            result = result char
-        } else if (char ~ /^[A-Za-z0-9_.,:+=\/@%-]$/) {
-            result = result char
-        } else {
-            result = result quote char
-            quoted = 1
+            char = substr(chunk, i + 3, 1)
+            if (char == "=") {
+                fourth = 0
+                if (!padding) padding = 1
+            } else {
+                if (padding || !(char in codec_base64_value)) fail("invalid base64 padding")
+                fourth = codec_base64_value[char]
+            }
+            if (padding && (ci < cn || i + 3 != clen)) fail("base64 padding must end the input")
+            if (padding == 2 && second % 16) fail("invalid base64 padding bits")
+            if (padding == 1 && third % 4) fail("invalid base64 padding bits")
+            byte = first * 4 + int(second / 16)
+            if (!byte) fail("decoded base64 contains a NUL byte")
+            buf = buf sprintf("%c", byte)
+            if (padding < 2) {
+                byte = (second % 16) * 16 + int(third / 4)
+                if (!byte) fail("decoded base64 contains a NUL byte")
+                buf = buf sprintf("%c", byte)
+            }
+            if (!padding) {
+                byte = (third % 4) * 64 + fourth
+                if (!byte) fail("decoded base64 contains a NUL byte")
+                buf = buf sprintf("%c", byte)
+            }
+        }
+        if (buf != "") out_chunks[++oc] = buf
+    }
+    return codec_join_chunks(out_chunks, oc)
+}
+
+function codec_uri_encode(value,    in_chunks, cn, ci, chunk, clen, out_chunks, oc, buf, i, char, byte) {
+    if (value == "") return ""
+    cn = codec_slice_chunks_into(value, in_chunks, 0)
+    oc = 0
+    for (ci = 1; ci <= cn; ci++) {
+        chunk = in_chunks[ci]
+        clen = length(chunk)
+        buf = ""
+        for (i = 1; i <= clen; i++) {
+            char = substr(chunk, i, 1)
+            if (char ~ /^[A-Za-z0-9_.~-]$/) {
+                buf = buf char
+            } else if (char == " ") {
+                buf = buf "+"
+            } else {
+                byte = codec_byte(char)
+                buf = buf "%" substr(codec_hex, int(byte / 16) + 1, 1) substr(codec_hex, (byte % 16) + 1, 1)
+            }
+        }
+        out_chunks[++oc] = buf
+    }
+    return codec_join_chunks(out_chunks, oc)
+}
+
+function codec_uri_decode(value,    in_chunks, cn, ci, win, out_chunks, oc, buf, pos, piece, digits, byte) {
+    if (value == "") return ""
+    cn = codec_slice_chunks_into(value, in_chunks, 0)
+    ci = 1
+    win = in_chunks[1]
+    oc = 0
+    buf = ""
+    while (1) {
+        pos = index(win, "%")
+        if (!pos) {
+            piece = win
+            gsub(/\+/, " ", piece)
+            buf = buf piece
+            if (ci >= cn) break
+            if (length(buf) >= 512) {
+                out_chunks[++oc] = buf
+                buf = ""
+            }
+            win = in_chunks[++ci]
+            continue
+        }
+        if (pos > 1) {
+            piece = substr(win, 1, pos - 1)
+            gsub(/\+/, " ", piece)
+            buf = buf piece
+            win = substr(win, pos)
+        }
+        while (length(win) < 3 && ci < cn) {
+            win = win in_chunks[++ci]
+        }
+        digits = substr(win, 2, 2)
+        if (length(digits) != 2 || digits !~ /^[0-9A-Fa-f][0-9A-Fa-f]$/) fail("invalid URI escape")
+        byte = base_integer(digits, 16) + 0
+        if (!byte) fail("decoded URI contains a NUL byte")
+        buf = buf sprintf("%c", byte)
+        win = substr(win, 4)
+        if (length(buf) >= 512) {
+            out_chunks[++oc] = buf
+            buf = ""
         }
     }
-    if (quoted) result = result quote
-    return result
+    if (buf != "") out_chunks[++oc] = buf
+    return codec_join_chunks(out_chunks, oc)
+}
+
+function codec_shell_encode(value,    quote, in_chunks, cn, ci, chunk, clen, out_chunks, oc, buf, quoted, i, char) {
+    if (value == "") return ""
+    quote = SQ
+    cn = codec_slice_chunks_into(value, in_chunks, 0)
+    oc = 0
+    quoted = 0
+    for (ci = 1; ci <= cn; ci++) {
+        chunk = in_chunks[ci]
+        clen = length(chunk)
+        buf = ""
+        for (i = 1; i <= clen; i++) {
+            char = substr(chunk, i, 1)
+            if (char == quote) {
+                if (quoted) {
+                    buf = buf quote
+                    quoted = 0
+                }
+                buf = buf "\\" quote
+            } else if (quoted) {
+                buf = buf char
+            } else if (char ~ /^[A-Za-z0-9_.,:+=\/@%-]$/) {
+                buf = buf char
+            } else {
+                buf = buf quote char
+                quoted = 1
+            }
+        }
+        out_chunks[++oc] = buf
+    }
+    if (quoted) out_chunks[++oc] = quote
+    return codec_join_chunks(out_chunks, oc)
 }
 
 function codec_props_scalar(value,    escaped) {
@@ -293,13 +366,13 @@ function codec_delimited_row(node, separator,    resolved, result, i) {
     return result
 }
 
-function codec_delimited_encode(node, separator,    resolved, first, result, i, j, row, child, collection, key, header_count, headers) {
+function codec_delimited_encode(node, separator,    resolved, first, chunks, cc, line, i, j, row, child, collection, key, header_count, headers) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] != "sequence") fail("CSV and TSV encoding requires an array")
     if (!sequence_count[resolved]) return ""
     first = resolve_alias(sequence_child[resolved, 1])
     if (node_kind[first] == "scalar") return codec_delimited_row(resolved, separator)
-    result = ""
+    cc = 0
     if (node_kind[first] == "mapping") {
         if (!(first in mapping_has_merge)) {
             header_count = mapping_count[first]
@@ -309,72 +382,114 @@ function codec_delimited_encode(node, separator,    resolved, first, result, i, 
             header_count = collection_count[collection]
             for (j = 1; j <= header_count; j++) headers[j] = collection_key[collection, j]
         }
+        line = ""
         for (j = 1; j <= header_count; j++) {
             key = headers[j]
-            if (j > 1) result = result separator
-            result = result codec_delimited_cell(expression_scalar(key, "string"), separator)
+            if (j > 1) line = line separator
+            line = line codec_delimited_cell(expression_scalar(key, "string"), separator)
         }
+        chunks[++cc] = line
         for (i = 1; i <= sequence_count[resolved]; i++) {
             row = resolve_alias(sequence_child[resolved, i])
             if (node_kind[row] != "mapping") fail("CSV and TSV object rows must be homogeneous")
-            result = result "\n"
+            line = "\n"
             for (j = 1; j <= header_count; j++) {
                 key = headers[j]
-                if (j > 1) result = result separator
+                if (j > 1) line = line separator
                 child = mapping_lookup(row, key)
-                result = result codec_delimited_cell(child ? child : expression_scalar("", "string"), separator)
+                line = line codec_delimited_cell(child ? child : expression_scalar("", "string"), separator)
             }
+            chunks[++cc] = line
         }
-        return result
+        return codec_join_chunks(chunks, cc)
     }
     for (i = 1; i <= sequence_count[resolved]; i++) {
-        if (i > 1) result = result "\n"
-        result = result codec_delimited_row(sequence_child[resolved, i], separator)
+        chunks[++cc] = (i > 1 ? "\n" : "") codec_delimited_row(sequence_child[resolved, i], separator)
     }
-    return result
+    return codec_join_chunks(chunks, cc)
 }
 
-function codec_delimited_decode(value, separator,    row, column, field, quoted, after_quote, i, char, next_char, rows, columns, root, item, header, type, j, child) {
+function codec_delimited_decode(value, separator,    row, column, field, field_chunks, fcc, quoted, after_quote, in_chunks, cn, ci, chunk, clen, i, char, next_char, skip_next, last_char, rows, columns, root, item, header, type, j, child) {
     row = 1
     column = 1
     field = ""
-    for (i = 1; i <= length(value) + 1; i++) {
-        char = i <= length(value) ? substr(value, i, 1) : "\n"
-        next_char = i < length(value) ? substr(value, i + 1, 1) : ""
-        if (quoted) {
-            if (char == "\"" && next_char == "\"") {
-                field = field "\""
-                i++
-            } else if (char == "\"") {
-                quoted = 0
-                after_quote = 1
-            } else field = field char
-            continue
-        }
-        if (!after_quote && field == "" && char == "\"") {
-            quoted = 1
-            continue
-        }
-        if (after_quote && char != separator && char != "\n" && char != "\r") fail("unexpected character after quoted CSV field")
-        if (char == separator) {
-            codec_delimited_field[row, column++] = field
-            field = ""
-            after_quote = 0
-        } else if (char == "\n" || char == "\r") {
-            if (char == "\r" && next_char == "\n") i++
-            codec_delimited_field[row, column] = field
-            codec_delimited_columns[row] = column
-            rows = row++
-            column = 1
-            field = ""
-            after_quote = 0
-        } else {
-            if (char == "\"") fail("quote inside unquoted CSV field")
-            field = field char
+    fcc = 0
+    quoted = 0
+    after_quote = 0
+    skip_next = 0
+    cn = codec_slice_chunks_into(value, in_chunks, 0)
+    last_char = cn > 0 ? substr(in_chunks[cn], length(in_chunks[cn]), 1) : ""
+    for (ci = 1; ci <= cn + 1; ci++) {
+        chunk = (ci <= cn) ? in_chunks[ci] : "\n"
+        clen = length(chunk)
+        for (i = 1; i <= clen; i++) {
+            if (skip_next) {
+                skip_next = 0
+                continue
+            }
+            char = substr(chunk, i, 1)
+            next_char = (i < clen) ? substr(chunk, i + 1, 1) : (ci < cn ? substr(in_chunks[ci + 1], 1, 1) : "")
+            if (quoted) {
+                if (char == "\"" && next_char == "\"") {
+                    field = field "\""
+                    if (i < clen) i++
+                    else skip_next = 1
+                } else if (char == "\"") {
+                    quoted = 0
+                    after_quote = 1
+                } else {
+                    field = field char
+                }
+                if (length(field) >= 512) {
+                    field_chunks[++fcc] = field
+                    field = ""
+                }
+                continue
+            }
+            if (!after_quote && !fcc && field == "" && char == "\"") {
+                quoted = 1
+                continue
+            }
+            if (after_quote && char != separator && char != "\n" && char != "\r") fail("unexpected character after quoted CSV field")
+            if (char == separator) {
+                if (fcc) {
+                    if (field != "") field_chunks[++fcc] = field
+                    field = codec_join_chunks(field_chunks, fcc)
+                    for (j = 1; j <= fcc; j++) delete field_chunks[j]
+                    fcc = 0
+                }
+                codec_delimited_field[row, column++] = field
+                field = ""
+                after_quote = 0
+            } else if (char == "\n" || char == "\r") {
+                if (char == "\r" && next_char == "\n") {
+                    if (i < clen) i++
+                    else skip_next = 1
+                }
+                if (fcc) {
+                    if (field != "") field_chunks[++fcc] = field
+                    field = codec_join_chunks(field_chunks, fcc)
+                    for (j = 1; j <= fcc; j++) delete field_chunks[j]
+                    fcc = 0
+                }
+                codec_delimited_field[row, column] = field
+                codec_delimited_columns[row] = column
+                rows = row++
+                column = 1
+                field = ""
+                after_quote = 0
+            } else {
+                if (char == "\"") fail("quote inside unquoted CSV field")
+                field = field char
+                if (length(field) >= 512) {
+                    field_chunks[++fcc] = field
+                    field = ""
+                }
+            }
         }
     }
     if (quoted) fail("unterminated quoted CSV field")
-    if (rows > 1 && codec_delimited_columns[rows] == 1 && codec_delimited_field[rows, 1] == "" && substr(value, length(value), 1) ~ /[\r\n]/) rows--
+    if (rows > 1 && codec_delimited_columns[rows] == 1 && codec_delimited_field[rows, 1] == "" && (last_char == "\n" || last_char == "\r")) rows--
     root = new_node("sequence", 0, "", "", "")
     if (!rows) return root
     columns = codec_delimited_columns[1]
@@ -728,6 +843,7 @@ function codec_toml_datetime(value,    date, time, node, tagged, codec_toml_date
     if (substr(tagged, length(tagged), 1) == "z") tagged = substr(tagged, 1, length(tagged) - 1) "Z"
     node = expression_scalar(tagged, "string")
     node_tag[node] = "!toml/" codec_toml_datetime_tag
+    has_any_tag = 1
     return node
 }
 
@@ -865,6 +981,7 @@ function codec_toml_value(    char, triple, node, key_text, key_count, key_parts
     if (normalized == "inf" || normalized == "-inf" || normalized == "nan" || normalized == "-nan") {
         node = expression_scalar(normalized ~ /nan$/ ? "nan" : normalized, "string")
         node_tag[node] = "!toml/float"
+        has_any_tag = 1
         return node
     }
     date_node = codec_toml_datetime(token)
@@ -919,7 +1036,7 @@ function codec_toml_key(value) {
 }
 
 function codec_toml_scalar(resolved,    lowered, value) {
-    if (substr(node_tag[resolved], 1, 6) == "!toml/") return node_value[resolved]
+    if (substr(node_tag_of(resolved), 1, 6) == "!toml/") return node_value[resolved]
     if (node_type[resolved] == "string") return "\"" json_escape(node_value[resolved]) "\""
     if (node_type[resolved] == "null") fail("TOML has no null value")
     if (node_type[resolved] == "bool") {
@@ -1019,7 +1136,7 @@ function codec_toml_encode(node,    resolved, result) {
 function codec_toml_test_json(node,    resolved, result, type, i) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "scalar") {
-        if (substr(node_tag[resolved], 1, 6) == "!toml/") type = substr(node_tag[resolved], 7)
+        if (substr(node_tag_of(resolved), 1, 6) == "!toml/") type = substr(node_tag_of(resolved), 7)
         else if (node_type[resolved] == "int") type = "integer"
         else if (node_type[resolved] == "bool") type = "bool"
         else type = node_type[resolved] == "float" ? "float" : "string"
@@ -1058,6 +1175,7 @@ function codec_toml_test_decode(node,    resolved, result, type_node, value_node
         if (type == "float" && value ~ /^[+-]?[0-9]+$/) value = value ".0"
         child = expression_scalar(value, type == "integer" ? "int" : (type == "bool" ? "bool" : "string"))
         node_tag[child] = "!toml/" type
+        has_any_tag = 1
         return child
     }
     result = new_node("mapping", 0, "", "", "")
@@ -1134,19 +1252,53 @@ function codec_ini_encode(node) {
     return codec_ini_emit(resolve_alias(node), "")
 }
 
-function codec_xml_name(    start, char) {
-    start = codec_xml_position
-    while (codec_xml_position <= length(codec_xml_source)) {
-        char = substr(codec_xml_source, codec_xml_position, 1)
-        if (char !~ /[A-Za-z0-9_.:-]/) break
-        codec_xml_position++
+function codec_xml_ensure(need) {
+    if (codec_xml_wlen - codec_xml_pos + 1 >= need) return
+    if (codec_xml_pos > 1) {
+        codec_xml_win = substr(codec_xml_win, codec_xml_pos)
+        codec_xml_pos = 1
+        codec_xml_wlen = length(codec_xml_win)
     }
-    if (codec_xml_position == start || substr(codec_xml_source, start, 1) !~ /[A-Za-z_:]/) fail("invalid XML name")
-    return substr(codec_xml_source, start, codec_xml_position - start)
+    while (codec_xml_wlen < need && codec_xml_ci < codec_xml_cn) {
+        codec_xml_win = codec_xml_win codec_xml_chunks[++codec_xml_ci]
+        delete codec_xml_chunks[codec_xml_ci]
+        codec_xml_wlen = length(codec_xml_win)
+    }
 }
 
-function codec_xml_skip_space() {
-    while (substr(codec_xml_source, codec_xml_position, 1) ~ /[ \t\r\n]/) codec_xml_position++
+function codec_xml_name(    name, rem) {
+    name = ""
+    while (1) {
+        codec_xml_ensure(1)
+        if (codec_xml_pos > codec_xml_wlen) break
+        rem = substr(codec_xml_win, codec_xml_pos)
+        if (!match(rem, /^[A-Za-z0-9_.:-]+/)) break
+        name = name substr(rem, 1, RLENGTH)
+        codec_xml_pos += RLENGTH
+        if (codec_xml_pos <= codec_xml_wlen) break
+    }
+    if (name == "" || substr(name, 1, 1) !~ /[A-Za-z_:]/) fail("invalid XML name")
+    return name
+}
+
+function codec_xml_skip_space(    char, rem) {
+    while (1) {
+        if (codec_xml_pos > codec_xml_wlen) {
+            if (codec_xml_ci >= codec_xml_cn) return
+            codec_xml_win = codec_xml_chunks[++codec_xml_ci]
+            delete codec_xml_chunks[codec_xml_ci]
+            codec_xml_pos = 1
+            codec_xml_wlen = length(codec_xml_win)
+        }
+        char = substr(codec_xml_win, codec_xml_pos, 1)
+        if (char != " " && char != "\t" && char != "\r" && char != "\n") return
+        rem = substr(codec_xml_win, codec_xml_pos)
+        if (match(rem, /[^ \t\r\n]/)) {
+            codec_xml_pos += RSTART - 1
+            return
+        }
+        codec_xml_pos = codec_xml_wlen + 1
+    }
 }
 
 function codec_xml_codepoint_valid(codepoint) {
@@ -1160,67 +1312,93 @@ function codec_xml_name_valid(name) {
     return name ~ /^[A-Za-z_:][A-Za-z0-9_.:-]*$/
 }
 
-function codec_xml_entity(value,    result, i, semi, entity, codepoint, base) {
+function codec_xml_entity(value,    in_chunks, cn, ci, win, out_chunks, oc, buf, amp, semi, entity, codepoint, base) {
     if (!index(value, "&")) return value
-    result = ""
-    for (i = 1; i <= length(value); i++) {
-        if (substr(value, i, 1) != "&") {
-            result = result substr(value, i, 1)
+    cn = codec_slice_chunks_into(value, in_chunks, 0)
+    ci = 1
+    win = in_chunks[1]
+    oc = 0
+    buf = ""
+    while (1) {
+        amp = index(win, "&")
+        if (!amp) {
+            buf = buf win
+            if (ci >= cn) break
+            if (length(buf) >= 512) {
+                out_chunks[++oc] = buf
+                buf = ""
+            }
+            win = in_chunks[++ci]
             continue
         }
-        semi = index(substr(value, i + 1), ";")
+        if (amp > 1) {
+            buf = buf substr(win, 1, amp - 1)
+            win = substr(win, amp)
+        }
+        semi = index(win, ";")
+        while (!semi && ci < cn) {
+            win = win in_chunks[++ci]
+            semi = index(win, ";")
+        }
         if (!semi) fail("unterminated XML entity reference")
-        entity = substr(value, i + 1, semi - 1)
-        if (entity == "amp") result = result "&"
-        else if (entity == "lt") result = result "<"
-        else if (entity == "gt") result = result ">"
-        else if (entity == "quot") result = result "\""
-        else if (entity == "apos") result = result "'"
+        entity = substr(win, 2, semi - 2)
+        if (entity == "amp") buf = buf "&"
+        else if (entity == "lt") buf = buf "<"
+        else if (entity == "gt") buf = buf ">"
+        else if (entity == "quot") buf = buf "\""
+        else if (entity == "apos") buf = buf "'"
         else if (substr(entity, 1, 1) == "#") {
             base = substr(entity, 2, 1) ~ /[xX]/ ? 16 : 10
             entity = substr(entity, base == 16 ? 3 : 2)
             if (entity == "" || (base == 16 && entity !~ /^[0-9A-Fa-f]+$/) || (base == 10 && entity !~ /^[0-9]+$/)) fail("invalid XML character reference")
             codepoint = base_integer(entity, base) + 0
             if (!codec_xml_codepoint_valid(codepoint)) fail("invalid XML character reference")
-            result = result unicode_utf8(codepoint)
+            buf = buf unicode_utf8(codepoint)
         } else fail("XML named entities are limited to the five predefined entities")
-        i += semi
+        win = substr(win, semi + 1)
+        if (length(buf) >= 512) {
+            out_chunks[++oc] = buf
+            buf = ""
+        }
     }
-    return result
+    if (buf != "") out_chunks[++oc] = buf
+    return codec_join_chunks(out_chunks, oc)
 }
 
-function codec_xml_trim() {
-    if (codec_xml_position > 4096) {
-        codec_xml_source = substr(codec_xml_source, codec_xml_position)
-        codec_xml_position = 1
-    }
-}
-
-function codec_xml_find(needle, start,    step, nlen, pos, found, len) {
+function codec_xml_read_until(needle, keep_text, err_msg,    nlen, rem, found, chunks, cc, take) {
     nlen = length(needle)
-    len = length(codec_xml_source)
-    step = 256
-    pos = start
-    while (pos <= len) {
-        found = index(substr(codec_xml_source, pos, step + nlen - 1), needle)
-        if (found) return (pos - start) + found
-        pos += step
+    cc = 0
+    while (1) {
+        codec_xml_ensure(nlen)
+        if (codec_xml_wlen - codec_xml_pos + 1 < nlen) fail(err_msg)
+        rem = substr(codec_xml_win, codec_xml_pos)
+        found = index(rem, needle)
+        if (found) {
+            if (keep_text && found > 1) chunks[++cc] = substr(rem, 1, found - 1)
+            codec_xml_pos += found + nlen - 1
+            return keep_text ? codec_join_chunks(chunks, cc) : ""
+        }
+        if (codec_xml_ci >= codec_xml_cn) fail(err_msg)
+        take = length(rem) - nlen + 1
+        if (take > 0) {
+            if (keep_text) chunks[++cc] = substr(rem, 1, take)
+            codec_xml_pos += take
+        } else {
+            codec_xml_ensure(length(rem) + 1)
+        }
     }
-    return 0
 }
 
-function codec_xml_skip_misc(    ending) {
+function codec_xml_skip_misc() {
     while (1) {
         codec_xml_skip_space()
-        codec_xml_trim()
-        if (substr(codec_xml_source, codec_xml_position, 4) == "<!--") {
-            ending = codec_xml_find("-->", codec_xml_position + 4)
-            if (!ending) fail("unterminated XML comment")
-            codec_xml_position += ending + 6
-        } else if (substr(codec_xml_source, codec_xml_position, 2) == "<?") {
-            ending = codec_xml_find("?>", codec_xml_position + 2)
-            if (!ending) fail("unterminated XML processing instruction")
-            codec_xml_position += ending + 3
+        codec_xml_ensure(4)
+        if (substr(codec_xml_win, codec_xml_pos, 4) == "<!--") {
+            codec_xml_pos += 4
+            codec_xml_read_until("-->", 0, "unterminated XML comment")
+        } else if (substr(codec_xml_win, codec_xml_pos, 2) == "<?") {
+            codec_xml_pos += 2
+            codec_xml_read_until("?>", 0, "unterminated XML processing instruction")
         } else break
     }
 }
@@ -1242,78 +1420,94 @@ function codec_xml_add_child(node, key, child,    existing, sequence) {
     expression_replace_node(existing, sequence, 1)
 }
 
-function codec_xml_element(    name, attr, quote, start, raw, node, child, child_name, text, closing, ending, has_structure) {
-    codec_xml_trim()
-    if (substr(codec_xml_source, codec_xml_position, 1) != "<") fail("expected XML element")
-    codec_xml_position++
+function codec_xml_element(    name, attr, quote, raw, node, child, child_name, text, text_chunks, tcc, raw_chunks, rcc, closing, rem, found, has_structure, j) {
+    codec_xml_ensure(1)
+    if (substr(codec_xml_win, codec_xml_pos, 1) != "<") fail("expected XML element")
+    codec_xml_pos++
     name = codec_xml_name()
     node = new_node("mapping", 0, "", "", "")
     codec_xml_skip_space()
-    while (substr(codec_xml_source, codec_xml_position, 1) != ">" && substr(codec_xml_source, codec_xml_position, 2) != "/>") {
+    codec_xml_ensure(2)
+    while (substr(codec_xml_win, codec_xml_pos, 1) != ">" && substr(codec_xml_win, codec_xml_pos, 2) != "/>") {
         attr = codec_xml_name()
         codec_xml_skip_space()
-        if (substr(codec_xml_source, codec_xml_position++, 1) != "=") fail("XML attribute requires =")
+        codec_xml_ensure(1)
+        if (substr(codec_xml_win, codec_xml_pos++, 1) != "=") fail("XML attribute requires =")
         codec_xml_skip_space()
-        quote = substr(codec_xml_source, codec_xml_position++, 1)
+        codec_xml_ensure(1)
+        quote = substr(codec_xml_win, codec_xml_pos++, 1)
         if (quote != "\"" && quote != "'") fail("XML attribute value must be quoted")
-        start = codec_xml_position
-        ending = codec_xml_find(quote, codec_xml_position)
-        if (!ending) fail("unterminated XML attribute")
-        raw = substr(codec_xml_source, start, ending - 1)
-        codec_xml_position += ending
+        raw = codec_xml_read_until(quote, 1, "unterminated XML attribute")
         if (mapping_lookup(node, "+@" attr)) fail("duplicate XML attribute: " attr)
         add_mapping(node, "+@" attr, expression_scalar(codec_xml_entity(raw), "string"), 0, 0)
         has_structure = 1
         codec_xml_skip_space()
+        codec_xml_ensure(2)
     }
-    if (substr(codec_xml_source, codec_xml_position, 2) == "/>") {
-        codec_xml_position += 2
+    if (substr(codec_xml_win, codec_xml_pos, 2) == "/>") {
+        codec_xml_pos += 2
         codec_xml_last_name = name
         return has_structure ? node : expression_null()
     }
-    codec_xml_position++
-    text = ""
+    codec_xml_pos++
+    tcc = 0
     while (1) {
-        codec_xml_trim()
-        if (codec_xml_position > length(codec_xml_source)) fail("unterminated XML element: " name)
-        if (substr(codec_xml_source, codec_xml_position, 2) == "</") {
-            codec_xml_position += 2
+        codec_xml_ensure(9)
+        if (codec_xml_pos > codec_xml_wlen) fail("unterminated XML element: " name)
+        if (substr(codec_xml_win, codec_xml_pos, 2) == "</") {
+            codec_xml_pos += 2
             closing = codec_xml_name()
             codec_xml_skip_space()
-            if (substr(codec_xml_source, codec_xml_position++, 1) != ">") fail("invalid XML closing tag")
+            codec_xml_ensure(1)
+            if (substr(codec_xml_win, codec_xml_pos++, 1) != ">") fail("invalid XML closing tag")
             if (closing != name) fail("XML closing tag " closing " does not match " name)
             break
         }
-        if (substr(codec_xml_source, codec_xml_position, 9) == "<![CDATA[") {
-            ending = codec_xml_find("]]>", codec_xml_position + 9)
-            if (!ending) fail("unterminated XML CDATA section")
-            text = text substr(codec_xml_source, codec_xml_position + 9, ending - 1)
-            codec_xml_position += ending + 11
+        if (substr(codec_xml_win, codec_xml_pos, 9) == "<![CDATA[") {
+            codec_xml_pos += 9
+            text_chunks[++tcc] = codec_xml_read_until("]]>", 1, "unterminated XML CDATA section")
             continue
         }
-        if (substr(codec_xml_source, codec_xml_position, 4) == "<!--") {
-            ending = codec_xml_find("-->", codec_xml_position + 4)
-            if (!ending) fail("unterminated XML comment")
-            codec_xml_position += ending + 6
+        if (substr(codec_xml_win, codec_xml_pos, 4) == "<!--") {
+            codec_xml_pos += 4
+            codec_xml_read_until("-->", 0, "unterminated XML comment")
             continue
         }
-        if (substr(codec_xml_source, codec_xml_position, 2) == "<?") {
-            ending = codec_xml_find("?>", codec_xml_position + 2)
-            if (!ending) fail("unterminated XML processing instruction")
-            codec_xml_position += ending + 3
+        if (substr(codec_xml_win, codec_xml_pos, 2) == "<?") {
+            codec_xml_pos += 2
+            codec_xml_read_until("?>", 0, "unterminated XML processing instruction")
             continue
         }
-        if (substr(codec_xml_source, codec_xml_position, 1) == "<") {
+        if (substr(codec_xml_win, codec_xml_pos, 1) == "<") {
             child = codec_xml_element()
             child_name = codec_xml_last_name
             codec_xml_add_child(node, child_name, child)
             has_structure = 1
             continue
         }
-        start = codec_xml_position
-        while (codec_xml_position <= length(codec_xml_source) && substr(codec_xml_source, codec_xml_position, 1) != "<") codec_xml_position++
-        text = text codec_xml_entity(substr(codec_xml_source, start, codec_xml_position - start))
+        rcc = 0
+        while (1) {
+            codec_xml_ensure(1)
+            if (codec_xml_pos > codec_xml_wlen) break
+            rem = substr(codec_xml_win, codec_xml_pos)
+            found = index(rem, "<")
+            if (found) {
+                if (found > 1) {
+                    raw_chunks[++rcc] = substr(rem, 1, found - 1)
+                    codec_xml_pos += found - 1
+                }
+                break
+            }
+            raw_chunks[++rcc] = rem
+            codec_xml_pos = codec_xml_wlen + 1
+        }
+        if (rcc) {
+            raw = codec_join_chunks(raw_chunks, rcc)
+            for (j = 1; j <= rcc; j++) delete raw_chunks[j]
+            text_chunks[++tcc] = codec_xml_entity(raw)
+        }
     }
+    text = tcc ? codec_join_chunks(text_chunks, tcc) : ""
     codec_xml_last_name = name
     if (!has_structure) return expression_scalar(text, "string")
     if (trim(text) != "") add_mapping(node, "+content", expression_scalar(text, "string"), 0, 0)
@@ -1324,14 +1518,20 @@ function codec_xml_decode(value,    root, child, name) {
     if (max_input_bytes > 0 && length(value) > max_input_bytes) fail("embedded XML size limit exceeded (max " max_input_bytes " bytes)")
     if (toupper(value) ~ /<!DOCTYPE/ || toupper(value) ~ /<!ENTITY/) fail("XML DTDs and entity declarations are disabled")
     if (value ~ XML_CTRL_RE || (has_nul_char && index(value, CHR_NUL))) fail("XML contains a forbidden control character")
-    codec_xml_source = value
-    codec_xml_position = 1
-    if (substr(codec_xml_source, 1, 3) == sprintf("%c%c%c", 239, 187, 191)) codec_xml_position = 4
+    codec_xml_cn = codec_slice_chunks_into(value, codec_xml_chunks, 0)
+    codec_xml_ci = 0
+    codec_xml_win = ""
+    codec_xml_pos = 1
+    codec_xml_wlen = 0
+    codec_xml_ensure(3)
+    if (substr(codec_xml_win, 1, 3) == sprintf("%c%c%c", 239, 187, 191)) codec_xml_pos = 4
     codec_xml_skip_misc()
     child = codec_xml_element()
     name = codec_xml_last_name
     codec_xml_skip_misc()
-    if (codec_xml_position <= length(codec_xml_source)) fail("XML input must contain exactly one root element")
+    if (codec_xml_pos <= codec_xml_wlen || codec_xml_ci < codec_xml_cn) fail("XML input must contain exactly one root element")
+    codec_xml_win = ""
+    codec_xml_wlen = 0
     root = new_node("mapping", 0, "", "", "")
     add_mapping(root, name, child, 0, 0)
     return root
@@ -1406,130 +1606,203 @@ function codec_random_next(    high, low, test) {
     return codec_random_state
 }
 
-function codec_json_skip_space(    char) {
-    while (codec_json_position <= length(codec_json_source)) {
-        char = substr(codec_json_source, codec_json_position, 1)
-        if (char != " " && char != "\t" && char != "\r" && char != "\n") break
-        codec_json_position++
+function codec_json_ensure(need) {
+    if (codec_json_wlen - codec_json_pos + 1 >= need) return
+    if (codec_json_pos > 1) {
+        codec_json_win = substr(codec_json_win, codec_json_pos)
+        codec_json_pos = 1
+        codec_json_wlen = length(codec_json_win)
+    }
+    while (codec_json_wlen < need && codec_json_ci < codec_json_cn) {
+        codec_json_win = codec_json_win codec_json_chunks[++codec_json_ci]
+        delete codec_json_chunks[codec_json_ci]
+        codec_json_wlen = length(codec_json_win)
     }
 }
 
-function codec_json_string(    result, char, escaped, digits, codepoint, high, low) {
-    if (substr(codec_json_source, codec_json_position, 1) != "\"") fail("JSON string must begin with a quote")
-    codec_json_position++
-    result = ""
-    while (codec_json_position <= length(codec_json_source)) {
-        char = substr(codec_json_source, codec_json_position++, 1)
-        if (char == "\"") return result
-        if (codec_byte(char) < 32) fail("unescaped control character in JSON string")
-        if (char != "\\") {
-            result = result char
+function codec_json_skip_space(    char, rem) {
+    while (1) {
+        if (codec_json_pos > codec_json_wlen) {
+            if (codec_json_ci >= codec_json_cn) return
+            codec_json_win = codec_json_chunks[++codec_json_ci]
+            delete codec_json_chunks[codec_json_ci]
+            codec_json_pos = 1
+            codec_json_wlen = length(codec_json_win)
+        }
+        char = substr(codec_json_win, codec_json_pos, 1)
+        if (char != " " && char != "\t" && char != "\r" && char != "\n") return
+        rem = substr(codec_json_win, codec_json_pos)
+        if (match(rem, /[^ \t\r\n]/)) {
+            codec_json_pos += RSTART - 1
+            return
+        }
+        codec_json_pos = codec_json_wlen + 1
+    }
+}
+
+function codec_json_string(    chunks, cc, buf, rem, qpos, bpos, piece, escaped, digits, codepoint, high, low) {
+    codec_json_ensure(1)
+    if (substr(codec_json_win, codec_json_pos, 1) != "\"") fail("JSON string must begin with a quote")
+    codec_json_pos++
+    cc = 0
+    buf = ""
+    while (1) {
+        codec_json_ensure(1)
+        if (codec_json_pos > codec_json_wlen) fail("unterminated JSON string")
+        rem = substr(codec_json_win, codec_json_pos)
+        qpos = index(rem, "\"")
+        bpos = index(rem, "\\")
+        if (qpos && (!bpos || qpos < bpos)) {
+            piece = substr(rem, 1, qpos - 1)
+            if (piece ~ JSON_STR_CTRL_RE || (has_nul_char && index(piece, CHR_NUL))) fail("unescaped control character in JSON string")
+            codec_json_pos += qpos
+            if (!cc) return buf piece
+            chunks[++cc] = buf piece
+            return codec_join_chunks(chunks, cc)
+        }
+        if (bpos) {
+            if (bpos > 1) {
+                piece = substr(rem, 1, bpos - 1)
+                if (piece ~ JSON_STR_CTRL_RE || (has_nul_char && index(piece, CHR_NUL))) fail("unescaped control character in JSON string")
+                buf = buf piece
+            }
+            codec_json_pos += bpos
+            codec_json_ensure(12)
+            if (codec_json_pos > codec_json_wlen) fail("unterminated JSON escape")
+            escaped = substr(codec_json_win, codec_json_pos++, 1)
+            if (escaped == "\"" || escaped == "\\" || escaped == "/") buf = buf escaped
+            else if (escaped == "b") buf = buf CHR_BS
+            else if (escaped == "f") buf = buf CHR_FF
+            else if (escaped == "n") buf = buf "\n"
+            else if (escaped == "r") buf = buf "\r"
+            else if (escaped == "t") buf = buf "\t"
+            else if (escaped == "u") {
+                digits = substr(codec_json_win, codec_json_pos, 4)
+                if (length(digits) != 4 || digits !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) fail("invalid Unicode escape in JSON string")
+                codec_json_pos += 4
+                codepoint = base_integer(digits, 16) + 0
+                if (codepoint >= 55296 && codepoint <= 56319) {
+                    if (substr(codec_json_win, codec_json_pos, 2) != "\\u") fail("unpaired high surrogate in JSON string")
+                    codec_json_pos += 2
+                    digits = substr(codec_json_win, codec_json_pos, 4)
+                    if (length(digits) != 4 || digits !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) fail("invalid low surrogate in JSON string")
+                    codec_json_pos += 4
+                    low = base_integer(digits, 16) + 0
+                    if (low < 56320 || low > 57343) fail("invalid low surrogate in JSON string")
+                    high = codepoint
+                    codepoint = 65536 + (high - 55296) * 1024 + (low - 56320)
+                } else if (codepoint >= 56320 && codepoint <= 57343) {
+                    fail("unpaired low surrogate in JSON string")
+                }
+                if (!codepoint) {
+                    if (output_mode != "toml-test-encode") fail("JSON strings cannot contain NUL")
+                    buf = buf codec_toml_nul_marker
+                } else buf = buf unicode_utf8(codepoint)
+            } else fail("invalid JSON escape")
+            if (length(buf) >= 512) {
+                chunks[++cc] = buf
+                buf = ""
+            }
             continue
         }
-        if (codec_json_position > length(codec_json_source)) fail("unterminated JSON escape")
-        escaped = substr(codec_json_source, codec_json_position++, 1)
-        if (escaped == "\"" || escaped == "\\" || escaped == "/") result = result escaped
-        else if (escaped == "b") result = result CHR_BS
-        else if (escaped == "f") result = result CHR_FF
-        else if (escaped == "n") result = result "\n"
-        else if (escaped == "r") result = result "\r"
-        else if (escaped == "t") result = result "\t"
-        else if (escaped == "u") {
-            digits = substr(codec_json_source, codec_json_position, 4)
-            if (length(digits) != 4 || digits !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) fail("invalid Unicode escape in JSON string")
-            codec_json_position += 4
-            codepoint = base_integer(digits, 16) + 0
-            if (codepoint >= 55296 && codepoint <= 56319) {
-                if (substr(codec_json_source, codec_json_position, 2) != "\\u") fail("unpaired high surrogate in JSON string")
-                codec_json_position += 2
-                digits = substr(codec_json_source, codec_json_position, 4)
-                if (length(digits) != 4 || digits !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) fail("invalid low surrogate in JSON string")
-                codec_json_position += 4
-                low = base_integer(digits, 16) + 0
-                if (low < 56320 || low > 57343) fail("invalid low surrogate in JSON string")
-                high = codepoint
-                codepoint = 65536 + (high - 55296) * 1024 + (low - 56320)
-            } else if (codepoint >= 56320 && codepoint <= 57343) {
-                fail("unpaired low surrogate in JSON string")
-            }
-            if (!codepoint) {
-                if (output_mode != "toml-test-encode") fail("JSON strings cannot contain NUL")
-                result = result codec_toml_nul_marker
-            } else result = result unicode_utf8(codepoint)
-        } else fail("invalid JSON escape")
+        if (rem ~ JSON_STR_CTRL_RE || (has_nul_char && index(rem, CHR_NUL))) fail("unescaped control character in JSON string")
+        buf = buf rem
+        if (length(buf) >= 512) {
+            chunks[++cc] = buf
+            buf = ""
+        }
+        codec_json_pos = codec_json_wlen + 1
     }
-    fail("unterminated JSON string")
 }
 
-function codec_json_value(    char, node, key, value, start, number) {
+function codec_json_value(    char, node, key, value, number, rem) {
     codec_json_skip_space()
-    char = substr(codec_json_source, codec_json_position, 1)
+    codec_json_ensure(6)
+    char = substr(codec_json_win, codec_json_pos, 1)
     if (char == "\"") return expression_scalar(codec_json_string(), "string")
     if (char == "{") {
-        codec_json_position++
+        codec_json_pos++
         node = new_node("mapping", 0, "", "", "")
         codec_json_skip_space()
-        if (substr(codec_json_source, codec_json_position, 1) == "}") {
-            codec_json_position++
+        codec_json_ensure(1)
+        if (substr(codec_json_win, codec_json_pos, 1) == "}") {
+            codec_json_pos++
             return node
         }
         while (1) {
             codec_json_skip_space()
-            if (substr(codec_json_source, codec_json_position, 1) != "\"") fail("JSON object keys must be strings")
+            codec_json_ensure(1)
+            if (substr(codec_json_win, codec_json_pos, 1) != "\"") fail("JSON object keys must be strings")
             key = codec_json_string()
             codec_json_skip_space()
-            if (substr(codec_json_source, codec_json_position, 1) != ":") fail("expected colon after JSON object key")
-            codec_json_position++
+            codec_json_ensure(1)
+            if (substr(codec_json_win, codec_json_pos, 1) != ":") fail("expected colon after JSON object key")
+            codec_json_pos++
             value = codec_json_value()
             add_mapping(node, key, value, 0, 0)
             codec_json_skip_space()
-            char = substr(codec_json_source, codec_json_position++, 1)
+            codec_json_ensure(1)
+            char = substr(codec_json_win, codec_json_pos++, 1)
             if (char == "}") return node
             if (char != ",") fail("expected comma or closing brace in JSON object")
         }
     }
     if (char == "[") {
-        codec_json_position++
+        codec_json_pos++
         node = new_node("sequence", 0, "", "", "")
         codec_json_skip_space()
-        if (substr(codec_json_source, codec_json_position, 1) == "]") {
-            codec_json_position++
+        codec_json_ensure(1)
+        if (substr(codec_json_win, codec_json_pos, 1) == "]") {
+            codec_json_pos++
             return node
         }
         while (1) {
             add_sequence(node, codec_json_value(), 0)
             codec_json_skip_space()
-            char = substr(codec_json_source, codec_json_position++, 1)
+            codec_json_ensure(1)
+            char = substr(codec_json_win, codec_json_pos++, 1)
             if (char == "]") return node
             if (char != ",") fail("expected comma or closing bracket in JSON array")
         }
     }
-    if (substr(codec_json_source, codec_json_position, 4) == "true") {
-        codec_json_position += 4
+    if (char == "t" && substr(codec_json_win, codec_json_pos, 4) == "true") {
+        codec_json_pos += 4
         return expression_scalar("true", "bool")
     }
-    if (substr(codec_json_source, codec_json_position, 5) == "false") {
-        codec_json_position += 5
+    if (char == "f" && substr(codec_json_win, codec_json_pos, 5) == "false") {
+        codec_json_pos += 5
         return expression_scalar("false", "bool")
     }
-    if (substr(codec_json_source, codec_json_position, 4) == "null") {
-        codec_json_position += 4
+    if (char == "n" && substr(codec_json_win, codec_json_pos, 4) == "null") {
+        codec_json_pos += 4
         return expression_null()
     }
-    start = codec_json_position
-    while (codec_json_position <= length(codec_json_source) && substr(codec_json_source, codec_json_position, 1) ~ /^[0-9eE+.-]$/) codec_json_position++
-    number = substr(codec_json_source, start, codec_json_position - start)
+    number = ""
+    while (1) {
+        codec_json_ensure(1)
+        if (codec_json_pos > codec_json_wlen) break
+        rem = substr(codec_json_win, codec_json_pos)
+        if (!match(rem, /^[0-9eE+.-]+/)) break
+        number = number substr(rem, 1, RLENGTH)
+        codec_json_pos += RLENGTH
+        if (codec_json_pos <= codec_json_wlen) break
+    }
     if (number == "" || number !~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/) fail("invalid JSON value")
     return expression_scalar(number, (number ~ /[.eE]/ ? "float" : "int"))
 }
 
 function codec_json_decode(value,    node) {
     if (max_input_bytes > 0 && length(value) > max_input_bytes) fail("embedded JSON size limit exceeded (max " max_input_bytes " bytes)")
-    codec_json_source = value
-    codec_json_position = 1
+    codec_json_cn = codec_slice_chunks_into(value, codec_json_chunks, 0)
+    codec_json_ci = 0
+    codec_json_win = ""
+    codec_json_pos = 1
+    codec_json_wlen = 0
     node = codec_json_value()
     codec_json_skip_space()
-    if (codec_json_position <= length(codec_json_source)) fail("trailing content after JSON value")
+    if (codec_json_pos <= codec_json_wlen || codec_json_ci < codec_json_cn) fail("trailing content after JSON value")
+    codec_json_win = ""
+    codec_json_wlen = 0
     return node
 }
 
@@ -1571,7 +1844,10 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     clear_structure()
     block_active = 0
     multiline_scalar_active = 0
+    multiline_scalar_chunk_count = 0
     multiline_flow_active = 0
+    multiline_flow_chunk_count = 0
+    multiline_flow_reentry = 0
     document_ended = 0
 
     source_line = source_base
@@ -1596,8 +1872,8 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
 
     last_document = document_index
     for (node = start_node; node <= node_count; node++) {
-        node_line[node] = 0
-        node_column[node] = 0
+        delete node_line[node]
+        delete node_column[node]
         delete node_document[node]
         delete node_file_index[node]
         delete node_filename[node]
@@ -1622,7 +1898,10 @@ function codec_yaml_decode(value,    saved_document_index, saved_file_offset, sa
     clear_structure()
     block_active = 0
     multiline_scalar_active = 0
+    multiline_scalar_chunk_count = 0
     multiline_flow_active = 0
+    multiline_flow_chunk_count = 0
+    multiline_flow_reentry = 0
     document_ended = 0
     document_index = saved_document_index
     file_document_offset = saved_file_offset

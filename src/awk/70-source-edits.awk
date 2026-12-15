@@ -1,4 +1,4 @@
-function presentation_plain_safe(value,    lowered, i, char, byte) {
+function presentation_plain_safe(value,    lowered) {
     lowered = tolower(value)
     if (value == "" || value ~ /^[[:space:]]/ || value ~ /[[:space:]]$/) {
         return 0
@@ -9,22 +9,8 @@ function presentation_plain_safe(value,    lowered, i, char, byte) {
     if (value == "<<" || value == "---" || value == "..." || value ~ /^(---|\.\.\.)[[:space:]]/) {
         return 0
     }
-    if (index(value, "\n") || index(value, "\r")) {
+    if (value ~ /[]#:{},&*!|>@`[]/ || value ~ JSON_CTRL_RE || (has_nul_char && index(value, CHR_NUL))) {
         return 0
-    }
-    for (i = 1; i <= length(value); i++) {
-        char = substr(value, i, 1)
-        if (index(":#[]{},&*!|>@`", char)) {
-            return 0
-        }
-        if (char in codec_byte_value) {
-            byte = codec_byte_value[char]
-            if (byte < 32 || byte == 127) {
-                return 0
-            }
-        } else if (char == sprintf("%c", 0)) {
-            return 0
-        }
     }
     if (lowered == "null" || lowered == "true" || lowered == "false" || value == "~") {
         return 0
@@ -58,12 +44,12 @@ function presentation_scalar_text(node, original,    quote, value, properties, r
         return properties == "" ? rendered : properties " " rendered
     }
     quote = SQ
-    if (node_style[node] == "single") {
+    if (node_style_of(node) == "single") {
         gsub(quote, quote quote, value)
         rendered = quote value quote
-    } else if (node_style[node] == "double") {
+    } else if (node_style_of(node) == "double") {
         rendered = json_quote(value)
-    } else if (node_style[node] == "plain" && presentation_plain_safe(value)) {
+    } else if (node_style_of(node) == "plain" && presentation_plain_safe(value)) {
         rendered = value
     } else if (substr(original, 1, 1) == quote && substr(original, length(original), 1) == quote) {
         gsub(quote, quote quote, value)
@@ -145,14 +131,14 @@ function presentation_flow_owner(target,    current, parent, owner, line) {
     }
     line = node_line[current]
     while (current) {
-        if (node_style[current] == "flow") {
+        if (node_style_of(current) == "flow") {
             owner = current
         }
         if (!(current in node_parent)) {
             break
         }
         parent = node_parent[current]
-        if (!parent || (line && node_line[parent] != line && node_style[parent] != "flow")) {
+        if (!parent || (line && node_line[parent] != line && node_style_of(parent) != "flow")) {
             break
         }
         current = parent
@@ -237,7 +223,7 @@ function presentation_track_owned_span(node,    line, end, i) {
         }
     } else if (line in source_multiline_scalar_end) {
         end = source_multiline_scalar_end[line]
-    } else if (node_style[node] == "literal" || node_style[node] == "folded") {
+    } else if (node_style_of(node) == "literal" || node_style_of(node) == "folded") {
         end = presentation_span_end(node)
     }
     presentation_line_node[line] = node
@@ -418,7 +404,7 @@ function presentation_track_replace(target, source,    line, raw, resolved_sourc
     line = node_line[target]
     raw = raw_input_line[line]
     if (node_kind[target] == "scalar" && node_kind[resolved_source] == "scalar" &&
-        (node_style[target] == "literal" || node_style[target] == "folded" ||
+        (node_style_of(target) == "literal" || node_style_of(target) == "folded" ||
          line in source_multiline_scalar_end)) {
         presentation_track_owned_span(target)
         return
@@ -633,7 +619,7 @@ function emit_presented_line(line, node,    raw, indent, text, separator, rest, 
         print prefix leading rendered suffix
         return
     }
-    if (node_kind[node] == "scalar" && (node_style[node] == "literal" || node_style[node] == "folded")) {
+    if (node_kind[node] == "scalar" && (node_style_of(node) == "literal" || node_style_of(node) == "folded")) {
         rendered = yaml_properties(node)
         if (rendered != "") {
             rendered = rendered " "
@@ -666,7 +652,7 @@ function emit_presented_insert(key, node, indent,    inline, properties) {
 
 function emit_presented_sequence_insert(node, indent,    inline, properties) {
     printf "%s-", yaml_spaces(indent)
-    if (node_kind[node] == "scalar" && (node_style[node] == "literal" || node_style[node] == "folded")) {
+    if (node_kind[node] == "scalar" && (node_style_of(node) == "literal" || node_style_of(node) == "folded")) {
         properties = yaml_properties(node)
         printf " %s%s%s\n", (properties == "" ? "" : properties " "), yaml_block_indicator(node), yaml_line_comment(node)
         emit_yaml_block_scalar(node, indent + yaml_indent)

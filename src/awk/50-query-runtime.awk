@@ -353,7 +353,88 @@ function expression_sort_keys_clone(node, recursive,    resolved, result, i) {
     return expression_clone_node(node)
 }
 
-function expression_predicate_matches(expression, node,    stream, result, i) {
+function expression_distributes(expr,    kind) {
+    if (!expr) return 1
+    kind = expression_kind[expr]
+    if (kind == "identity" || kind == "empty" || kind == "literal" || kind == "variable" ||
+        kind == "env" || kind == "strenv" || kind == "to_number" || kind == "envsubst" ||
+        kind == "interpolate" || kind == "recursive" ||
+        kind == "select" || kind == "compare" || kind == "and" || kind == "or" ||
+        kind == "not" || kind == "alternative" || kind == "object" ||
+        kind == "length" || kind == "keys" || kind == "kind" || kind == "type" || kind == "has" ||
+        kind == "upcase" || kind == "downcase" || kind == "trim" || kind == "to_string" ||
+        kind == "contains" || kind == "startswith" || kind == "endswith" || kind == "split" ||
+        kind == "join" || kind == "regex_test" || kind == "regex_sub" ||
+        kind == "filename" || kind == "fileindex" || kind == "documentindex" ||
+        kind == "path" || kind == "parent" || kind == "root" ||
+        kind == "first" || kind == "filter" || kind == "pick" || kind == "omit" || kind == "pivot" ||
+        kind == "map" || kind == "map_values" || kind == "to_entries" || kind == "from_entries" ||
+        kind == "with_entries" || kind == "array_to_map" || kind == "sort" || kind == "unique" ||
+        kind == "reverse" || kind == "flatten" || kind == "min" || kind == "max" ||
+        kind == "any" || kind == "all" || kind == "any_c" || kind == "all_c" ||
+        kind == "min_by" || kind == "max_by" || kind == "sort_by" || kind == "group_by" ||
+        kind == "unique_by" || kind == "add" ||
+        (substr(kind, 1, 5) == "node_" && kind != "node_property")) {
+        return 1
+    }
+    if (kind == "key" || kind == "index" || kind == "each" || kind == "slice" || kind == "dynamic" ||
+        kind == "negate" || kind == "node_property") {
+        return expression_distributes(expression_left[expr])
+    }
+    if (kind == "pipe") {
+        return expression_distributes(expression_left[expr]) && expression_distributes(expression_right[expr])
+    }
+    if (kind == "array" || kind == "arithmetic") {
+        return !(eval_all_mode && expr == eval_all_top_expression)
+    }
+    return 0
+}
+
+function expression_eval_single_fast(expr, node,    kind, base, resolved, idx) {
+    kind = expression_kind[expr]
+    if (kind == "identity") return node
+    if (kind == "key" && !expression_optional[expr]) {
+        base = expression_eval_single_fast(expression_left[expr], node)
+        if (base <= 0) return base
+        resolved = resolve_alias(base)
+        return node_kind[resolved] == "mapping" ? mapping_lookup(resolved, expression_value[expr]) : 0
+    }
+    if (kind == "index" && !expression_optional[expr]) {
+        base = expression_eval_single_fast(expression_left[expr], node)
+        if (base <= 0) return base
+        resolved = resolve_alias(base)
+        if (node_kind[resolved] != "sequence") return 0
+        idx = expression_value[expr] + 0
+        if (idx < 0) idx = sequence_count[resolved] + idx
+        return (idx >= 0 && idx < sequence_count[resolved]) ? sequence_child[resolved, idx + 1] : 0
+    }
+    if (kind == "pipe") {
+        base = expression_eval_single_fast(expression_left[expr], node)
+        if (base <= 0) return -1
+        return expression_eval_single_fast(expression_right[expr], base)
+    }
+    return -1
+}
+
+function expression_predicate_matches(expression, node,    kind, fast, lhs, op, stream, result, i) {
+    kind = expression_kind[expression]
+    if (kind == "key" || kind == "index" || kind == "identity") {
+        fast = expression_eval_single_fast(expression, node)
+        if (fast >= 0) return fast ? expression_truthy(fast) : 0
+    } else if (kind == "compare" && !explain_mode && expression_kind[expression_right[expression]] == "literal") {
+        lhs = expression_eval_single_fast(expression_left[expression], node)
+        if (lhs > 0) {
+            op = expression_value[expression]
+            if (!(expression in expression_cached_literal_node)) {
+                expression_cached_literal_node[expression] = expression_scalar(expression_value[expression_right[expression]], expression_literal_type[expression_right[expression]])
+            }
+            return expression_compare(lhs, expression_cached_literal_node[expression], op)
+        }
+    } else if (kind == "and") {
+        return expression_predicate_matches(expression_left[expression], node) && expression_predicate_matches(expression_right[expression], node)
+    } else if (kind == "or") {
+        return expression_predicate_matches(expression_left[expression], node) || expression_predicate_matches(expression_right[expression], node)
+    }
     stream = expression_stream_single(node)
     result = expression_evaluate(expression, stream)
     for (i = 1; i <= expression_stream_count[result]; i++) {
@@ -684,13 +765,14 @@ function expression_kind_name(node,    resolved) {
     return "scalar"
 }
 
-function expression_type_name(node,    resolved) {
+function expression_type_name(node,    resolved, tag) {
     resolved = resolve_alias(node)
-    if (node_tag[resolved] != "") {
-        if (node_tag[resolved] ~ /^tag:yaml.org,2002:/) {
-            return "!!" substr(node_tag[resolved], length("tag:yaml.org,2002:") + 1)
+    tag = node_tag_of(resolved)
+    if (tag != "") {
+        if (tag ~ /^tag:yaml.org,2002:/) {
+            return "!!" substr(tag, length("tag:yaml.org,2002:") + 1)
         }
-        return node_tag[resolved]
+        return tag
     }
     if (node_kind[resolved] == "mapping") {
         return "!!map"
@@ -708,33 +790,31 @@ function expression_type_name(node,    resolved) {
 }
 
 function expression_clone_shell(resolved,    clone) {
-    clone = new_node(node_kind[resolved], 0, node_value[resolved], node_type[resolved], node_tag[resolved])
-    node_origin[clone] = (resolved in node_origin) ? node_origin[resolved] : resolved
-    if (resolved in node_style) {
+    clone = new_node(node_kind[resolved], 0, node_value[resolved], node_type[resolved], node_tag_of(resolved))
+    if (inplace_mode || explain_mode || (resolved in node_origin)) {
+        node_origin[clone] = (resolved in node_origin) ? node_origin[resolved] : resolved
+    }
+    if (has_any_style && (resolved in node_style)) {
         node_style[clone] = node_style[resolved]
     }
-    if (resolved in node_line_comment) {
-        node_line_comment[clone] = node_line_comment[resolved]
+    if (has_any_comment) {
+        if (resolved in node_line_comment) node_line_comment[clone] = node_line_comment[resolved]
+        if (resolved in node_head_comment) node_head_comment[clone] = node_head_comment[resolved]
+        if (resolved in node_foot_comment) node_foot_comment[clone] = node_foot_comment[resolved]
+        if (resolved in node_key_head_comment) node_key_head_comment[clone] = node_key_head_comment[resolved]
+        if (resolved in node_key_foot_comment) node_key_foot_comment[clone] = node_key_foot_comment[resolved]
+        if (resolved in node_key_line_comment) node_key_line_comment[clone] = node_key_line_comment[resolved]
+        if (resolved in node_line_comment_modified) node_line_comment_modified[clone] = 1
     }
-    if (resolved in node_head_comment) node_head_comment[clone] = node_head_comment[resolved]
-    if (resolved in node_foot_comment) node_foot_comment[clone] = node_foot_comment[resolved]
-    if (resolved in node_key_head_comment) node_key_head_comment[clone] = node_key_head_comment[resolved]
-    if (resolved in node_key_foot_comment) node_key_foot_comment[clone] = node_key_foot_comment[resolved]
-    if (resolved in node_key_line_comment) node_key_line_comment[clone] = node_key_line_comment[resolved]
-    if (resolved in node_line_comment_modified) {
-        node_line_comment_modified[clone] = 1
+    if (document_index != file_document_offset || (resolved in node_document)) {
+        delete node_document[clone]
+        if (resolved in node_document) node_document[clone] = node_document[resolved]
     }
-    delete node_document[clone]
-    delete node_file_index[clone]
-    delete node_filename[clone]
-    if (resolved in node_document) {
-        node_document[clone] = node_document[resolved]
-    }
-    if (resolved in node_file_index) {
-        node_file_index[clone] = node_file_index[resolved]
-    }
-    if (resolved in node_filename) {
-        node_filename[clone] = node_filename[resolved]
+    if (combined_files_mode) {
+        delete node_file_index[clone]
+        delete node_filename[clone]
+        if (resolved in node_file_index) node_file_index[clone] = node_file_index[resolved]
+        if (resolved in node_filename) node_filename[clone] = node_filename[resolved]
     }
     return clone
 }
@@ -768,11 +848,13 @@ function expression_clear_node(node,    i, key, has_merge) {
         has_merge = (node in mapping_has_merge)
         for (i = 1; i <= mapping_count[node]; i++) {
             key = mapping_key[node, i]
-            delete mapping_seen[node SUBSEP key]
             delete mapping_direct[node SUBSEP key]
             delete mapping_key[node, i]
             delete mapping_child[node, i]
-            if (has_merge) delete mapping_merge[node, i]
+            if (has_merge) {
+                delete mapping_merge[node, i]
+                delete mapping_merge_seen[node SUBSEP key]
+            }
         }
         if (has_merge) delete mapping_has_merge[node]
         mapping_count[node] = 0
@@ -783,7 +865,7 @@ function expression_clear_node(node,    i, key, has_merge) {
         sequence_count[node] = 0
     }
     delete alias_target[node]
-    node_anchor[node] = ""
+    if (has_any_anchor) delete node_anchor[node]
 }
 
 function expression_attach_missing(node,    parent, key) {
@@ -809,8 +891,8 @@ function expression_attach_missing(node,    parent, key) {
 
 function expression_node_state_equal(left, right,    i) {
     if (node_kind[left] != node_kind[right] || node_type[left] != node_type[right] ||
-        node_value[left] != node_value[right] || node_tag[left] != node_tag[right] ||
-        node_anchor[left] != node_anchor[right]) {
+        node_value[left] != node_value[right] || node_tag_of(left) != node_tag_of(right) ||
+        node_anchor_of(left) != node_anchor_of(right)) {
         return 0
     }
     if (node_kind[left] == "alias") {
@@ -862,7 +944,10 @@ function expression_replace_node(target, source, already_cloned,    clone, has_p
     node_kind[target] = node_kind[clone]
     node_value[target] = node_value[clone]
     node_type[target] = node_type[clone]
-    node_tag[target] = node_tag[clone]
+    if (has_any_tag) {
+        if (clone in node_tag) node_tag[target] = node_tag[clone]
+        else delete node_tag[target]
+    }
     if (has_line) node_line[target] = saved_line
     if (has_document) node_document[target] = saved_document
     if (has_parent) node_parent[target] = saved_parent
@@ -899,7 +984,7 @@ function expression_delete_node(target,    parent, i, j, key, child, has_merge, 
         node_kind[target] = "scalar"
         node_value[target] = ""
         node_type[target] = "null"
-        node_tag[target] = ""
+        if (has_any_tag) delete node_tag[target]
         expression_last_delete_changed = 1
         return
     }
@@ -910,8 +995,8 @@ function expression_delete_node(target,    parent, i, j, key, child, has_merge, 
                 continue
             }
             key = mapping_key[parent, i]
-            delete mapping_seen[parent SUBSEP key]
             delete mapping_direct[parent SUBSEP key]
+            if (has_merge) delete mapping_merge_seen[parent SUBSEP key]
             for (j = i; j < mapping_count[parent]; j++) {
                 mapping_key[parent, j] = mapping_key[parent, j + 1]
                 mapping_child[parent, j] = mapping_child[parent, j + 1]
@@ -972,7 +1057,7 @@ function expression_prepare_path_container(node, kind) {
     node_kind[node] = kind
     node_value[node] = ""
     node_type[node] = ""
-    node_tag[node] = ""
+    if (has_any_tag) delete node_tag[node]
     return node
 }
 
@@ -1035,19 +1120,19 @@ function expression_follow_path(root, path_node, create,    path, current, segme
 
 function expression_node_property_value(node, property,    value) {
     if (property == "style") {
-        value = node_style[node]
+        value = node_style_of(node)
         return value == "plain" ? "" : value
     }
     if (property == "line_comment") {
-        return node_line_comment[node]
+        return (has_any_comment && (node in node_line_comment)) ? node_line_comment[node] : ""
     }
-    if (property == "head_comment") return node_head_comment[node]
-    if (property == "foot_comment") return node_foot_comment[node]
+    if (property == "head_comment") return (has_any_comment && (node in node_head_comment)) ? node_head_comment[node] : ""
+    if (property == "foot_comment") return (has_any_comment && (node in node_foot_comment)) ? node_foot_comment[node] : ""
     if (property == "tag") {
         return expression_type_name(node)
     }
     if (property == "anchor") {
-        return node_anchor[node]
+        return node_anchor_of(node)
     }
     return node_kind[node] == "alias" ? node_value[node] : ""
 }
@@ -1090,7 +1175,7 @@ function expression_refresh_anchor_target(document, name,    candidate, best) {
     delete anchor_target[document SUBSEP name]
     best = 0
     for (candidate = 1; candidate <= node_count; candidate++) {
-        if (node_anchor[candidate] == name && expression_node_document(candidate) == document && candidate > best) {
+        if (node_anchor_of(candidate) == name && expression_node_document(candidate) == document && candidate > best) {
             best = candidate
         }
     }
@@ -1110,14 +1195,21 @@ function expression_set_anchor(node, value,    candidate, document, old_value) {
         fail("cannot remove an anchor while aliases still reference it")
     }
     document = expression_node_document(node)
-    for (candidate = 1; candidate <= node_count; candidate++) {
-        if (candidate != node && node_anchor[candidate] == value && value != "" &&
-            expression_node_document(candidate) == document) {
-            fail("duplicate anchor name: " value)
+    if (has_any_anchor && value != "") {
+        for (candidate = 1; candidate <= node_count; candidate++) {
+            if (candidate != node && node_anchor_of(candidate) == value &&
+                expression_node_document(candidate) == document) {
+                fail("duplicate anchor name: " value)
+            }
         }
     }
-    old_value = node_anchor[node]
-    node_anchor[node] = value
+    old_value = node_anchor_of(node)
+    if (value == "") {
+        delete node_anchor[node]
+    } else {
+        node_anchor[node] = value
+        has_any_anchor = 1
+    }
     if (old_value != value) {
         for (candidate = 1; candidate <= node_count; candidate++) {
             if (node_kind[candidate] == "alias" && alias_target[candidate] == node) {
@@ -1158,9 +1250,10 @@ function expression_set_alias(node, value,    document, target, parent) {
     node_kind[node] = "alias"
     node_value[node] = value
     node_type[node] = ""
-    node_tag[node] = ""
-    delete node_style[node]
+    if (has_any_tag) delete node_tag[node]
+    if (has_any_style) delete node_style[node]
     alias_target[node] = target
+    has_any_alias = 1
 }
 
 function expression_set_node_property(node, property, value_node,    resolved, value, old_value, new_value, tag) {
@@ -1174,6 +1267,7 @@ function expression_set_node_property(node, property, value_node,    resolved, v
         node = node_origin[node]
         old_value = property == "line_comment" ? node_key_line_comment[node] : (property == "head_comment" ? node_key_head_comment[node] : node_key_foot_comment[node])
         if (value == old_value) return
+        has_any_comment = 1
         if (property == "line_comment") {
             node_key_line_comment[node] = value
         } else if (property == "head_comment") {
@@ -1206,6 +1300,7 @@ function expression_set_node_property(node, property, value_node,    resolved, v
                 delete node_style[node]
             } else {
                 node_style[node] = value
+                has_any_style = 1
             }
         } else if (node_kind[node] == "mapping" || node_kind[node] == "sequence") {
             if (value != "" && value != "flow") {
@@ -1215,6 +1310,7 @@ function expression_set_node_property(node, property, value_node,    resolved, v
                 delete node_style[node]
             } else {
                 node_style[node] = value
+                has_any_style = 1
             }
         } else {
             fail("style cannot be set on an alias")
@@ -1222,16 +1318,20 @@ function expression_set_node_property(node, property, value_node,    resolved, v
     } else if (property == "line_comment") {
         node_line_comment[node] = value
         node_line_comment_modified[node] = 1
+        has_any_comment = 1
     } else if (property == "head_comment") {
         node_head_comment[node] = value
+        has_any_comment = 1
     } else if (property == "foot_comment") {
         node_foot_comment[node] = value
+        has_any_comment = 1
     } else if (property == "tag") {
         if (node_kind[node] == "alias") {
             fail("tag cannot be set on an alias")
         }
         tag = expression_normalize_tag(value)
-        node_tag[node] = tag
+        if (tag == "") delete node_tag[node]
+        else { node_tag[node] = tag; has_any_tag = 1 }
         if (node_kind[node] == "scalar") {
             node_type[node] = scalar_type(node_value[node], tag, node_value[node])
         }
@@ -1245,10 +1345,10 @@ function expression_set_node_property(node, property, value_node,    resolved, v
             !(property == "style" && (node_kind[node] == "mapping" || node_kind[node] == "sequence") && old_value != "flow")) {
             presentation_track_replace(node, node)
         } else if ((property == "style" || property == "line_comment") && node_kind[node] == "scalar" &&
-            node_style[node] != "literal" && node_style[node] != "folded") {
+            node_style_of(node) != "literal" && node_style_of(node) != "folded") {
             presentation_track_replace(node, node)
         } else if (property == "line_comment" && node_kind[node] == "scalar" &&
-            (node_style[node] == "literal" || node_style[node] == "folded")) {
+            (node_style_of(node) == "literal" || node_style_of(node) == "folded")) {
             presentation_track_owned_span(node)
         } else if (property == "head_comment" || property == "foot_comment") {
             if (!presentation_track_comment(node, property, 0, value)) presentation_possible = 0
@@ -1701,39 +1801,41 @@ function expression_evaluate_context(kind, expression, input,    output, middle,
         node = expression_stream_node[input, i]
         resolved = resolve_alias(node)
         if (kind == "node_line") {
-            expression_stream_push(output, expression_scalar(node_line[node] "", "int"))
+            expression_stream_push(output, expression_scalar((node_line[node] + 0) "", "int"))
         } else if (kind == "node_column") {
-            expression_stream_push(output, expression_scalar(node_column[node] + 0 "", "int"))
+            expression_stream_push(output, expression_scalar((node_column[node] + 0) "", "int"))
         } else if (kind == "node_tag") {
             expression_stream_push(output, expression_scalar(expression_type_name(resolved), "string"))
         } else if (kind == "node_anchor") {
-            expression_stream_push(output, expression_scalar(node_anchor[node], "string"))
+            expression_stream_push(output, expression_scalar(node_anchor_of(node), "string"))
         } else if (kind == "node_alias") {
             expression_stream_push(output, expression_scalar(node_kind[node] == "alias" ? node_value[node] : "", "string"))
         } else if (kind == "node_style") {
-            key = node_style[node]
+            key = node_style_of(node)
             expression_stream_push(output, expression_scalar(key == "plain" ? "" : key, "string"))
         } else if (kind == "node_line_comment") {
-            expression_stream_push(output, expression_scalar(node_line_comment[node], "string"))
+            expression_stream_push(output, expression_scalar((has_any_comment && (node in node_line_comment)) ? node_line_comment[node] : "", "string"))
         } else if (kind == "node_head_comment") {
-            expression_stream_push(output, expression_scalar(node_head_comment[node], "string"))
+            expression_stream_push(output, expression_scalar((has_any_comment && (node in node_head_comment)) ? node_head_comment[node] : "", "string"))
         } else if (kind == "node_foot_comment") {
-            expression_stream_push(output, expression_scalar(node_foot_comment[node], "string"))
+            expression_stream_push(output, expression_scalar((has_any_comment && (node in node_foot_comment)) ? node_foot_comment[node] : "", "string"))
         } else if (kind == "node_key" && (node in node_parent)) {
             key = node_parent_edge[node]
             result_node = substr(key, 1, 6) == "index " ? expression_scalar(substr(key, 7), "int") : expression_scalar(substr(key, 5), "string")
             node_origin[result_node] = node
             if (substr(key, 1, 4) == "key ") node_key_reference[result_node] = 1
-            node_line[result_node] = substr(key, 1, 4) == "key " && (node in node_key_line) ? node_key_line[node] : node_line[node]
-            node_column[result_node] = substr(key, 1, 4) == "key " ? ((node in node_key_column) ? node_key_column[node] : node_indent[node] + 1) : node_column[node]
-            if (substr(key, 1, 4) == "key ") {
-                if (node in node_key_head_comment) node_head_comment[result_node] = node_key_head_comment[node]
-                if (node in node_key_foot_comment) node_foot_comment[result_node] = node_key_foot_comment[node]
-                if (node in node_key_line_comment) node_line_comment[result_node] = node_key_line_comment[node]
-            } else {
-                if (node in node_head_comment) node_head_comment[result_node] = node_head_comment[node]
-                if (node in node_foot_comment) node_foot_comment[result_node] = node_foot_comment[node]
-                if (node in node_line_comment) node_line_comment[result_node] = node_line_comment[node]
+            node_line[result_node] = substr(key, 1, 4) == "key " && (node in node_key_line) ? node_key_line[node] : (node_line[node] + 0)
+            node_column[result_node] = substr(key, 1, 4) == "key " ? ((node in node_key_column) ? node_key_column[node] : node_indent[node] + 1) : (node_column[node] + 0)
+            if (has_any_comment) {
+                if (substr(key, 1, 4) == "key ") {
+                    if (node in node_key_head_comment) node_head_comment[result_node] = node_key_head_comment[node]
+                    if (node in node_key_foot_comment) node_foot_comment[result_node] = node_key_foot_comment[node]
+                    if (node in node_key_line_comment) node_line_comment[result_node] = node_key_line_comment[node]
+                } else {
+                    if (node in node_head_comment) node_head_comment[result_node] = node_head_comment[node]
+                    if (node in node_foot_comment) node_foot_comment[result_node] = node_foot_comment[node]
+                    if (node in node_line_comment) node_line_comment[result_node] = node_line_comment[node]
+                }
             }
             expression_stream_push(output, result_node)
         }
@@ -2010,18 +2112,51 @@ function expression_dispatch_initialize() {
         "upcase downcase trim to_string regex_test regex_sub contains startswith endswith split join")
 }
 
-function expression_evaluate(expression, input,    kind, family) {
+function expression_evaluate(expression, input,    kind, family, middle, output, i, node, resolved, child, key) {
     kind = expression_kind[expression]
+    if (kind == "pipe") {
+        middle = expression_evaluate(expression_left[expression], input)
+        return expression_evaluate(expression_right[expression], middle)
+    }
+    if (kind == "identity") {
+        if (expression_stream_count[input]) return input
+        return expression_stream_new()
+    }
+    if (kind == "key") {
+        middle = expression_kind[expression_left[expression]] == "identity" ? input : expression_evaluate(expression_left[expression], input)
+        output = expression_stream_new()
+        key = expression_value[expression]
+        for (i = 1; i <= expression_stream_count[middle]; i++) {
+            node = expression_stream_node[middle, i]
+            resolved = has_any_alias ? resolve_alias(node) : node
+            if (node_kind[resolved] == "mapping") {
+                if ((resolved SUBSEP key) in mapping_direct) child = mapping_direct[resolved, key]
+                else if (has_any_merge && (resolved in mapping_has_merge)) child = mapping_lookup(resolved, key)
+                else child = 0
+            } else {
+                child = 0
+            }
+            if (child) {
+                expression_stream_node[output, ++expression_stream_count[output]] = child
+            } else if (node_kind[resolved] == "mapping" || !expression_optional[expression]) {
+                child = expression_null()
+                expression_missing_parent[child] = resolved
+                expression_missing_key[child] = key
+                expression_stream_node[output, ++expression_stream_count[output]] = child
+            }
+        }
+        return output
+    }
     family = expression_dispatch_family[kind]
 
-    if (family == "patch") return expression_evaluate_patch(kind, expression, input)
-    if (family == "schema") return expression_evaluate_schema(kind, expression, input)
-    if (family == "utility") return expression_evaluate_utility(kind, expression, input)
-    if (family == "context") return expression_evaluate_context(kind, expression, input)
-    if (family == "base") return expression_evaluate_base(kind, expression, input)
     if (family == "navigation") return expression_evaluate_navigation(kind, expression, input)
     if (family == "collections") return expression_evaluate_collections(kind, expression, input)
+    if (family == "base") return expression_evaluate_base(kind, expression, input)
     if (family == "string") return expression_evaluate_string(kind, expression, input)
+    if (family == "context") return expression_evaluate_context(kind, expression, input)
+    if (family == "utility") return expression_evaluate_utility(kind, expression, input)
+    if (family == "schema") return expression_evaluate_schema(kind, expression, input)
+    if (family == "patch") return expression_evaluate_patch(kind, expression, input)
 
     fail("cannot evaluate expression kind " kind)
 }
