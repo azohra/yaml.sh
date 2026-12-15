@@ -303,7 +303,7 @@ function codec_props_assign(root, path, value,    count, parts, current, i, inde
             while (sequence_count[current] < index_value) add_sequence(current, expression_null(), 0)
             child = sequence_child[current, index_value]
             if (i == count) {
-                if (node_type[child] != "null" || node_kind[child] != "scalar") fail("duplicate property key: " path)
+                if (node_kind[child] != "scalar" || node_type[child] != "null") fail("duplicate property key: " path)
                 child = expression_scalar(value, "string")
                 sequence_child[current, index_value] = child
                 node_parent[child] = current

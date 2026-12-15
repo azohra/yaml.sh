@@ -129,7 +129,7 @@ function presentation_flow_owner(target,    current, parent, owner, line) {
     if ((current in expression_missing_parent) && !expression_placeholder_attached[current]) {
         current = expression_missing_parent[current]
     }
-    line = node_line[current]
+    line = (current in node_line) ? node_line[current] : 0
     while (current) {
         if (node_style_of(current) == "flow") {
             owner = current
@@ -138,7 +138,7 @@ function presentation_flow_owner(target,    current, parent, owner, line) {
             break
         }
         parent = node_parent[current]
-        if (!parent || (line && node_line[parent] != line && node_style_of(parent) != "flow")) {
+        if (!parent || (line && ((parent in node_line) ? node_line[parent] : 0) != line && node_style_of(parent) != "flow")) {
             break
         }
         current = parent
@@ -181,7 +181,7 @@ function presentation_track_comment(node, property, as_key, value,    source, st
         return 1
     }
 
-    line = as_key && node_key_line[source] ? node_key_line[source] : node_line[source]
+    line = (as_key && (source in node_key_line) && node_key_line[source]) ? node_key_line[source] : ((source in node_line) ? node_line[source] : 0)
     if (line < 1) return 0
     indent = indentation(raw_input_line[line], line)
     if (as_key && property == "head_comment") {
@@ -265,7 +265,7 @@ function presentation_track_collection_reorder(target, source, kind,    parent, 
     target_end = presentation_span_end(target)
     for (i = 1; i <= count; i++) {
         child = kind == "mapping" ? mapping_child[source, i] : sequence_child[source, i]
-        origin = node_origin[child]
+        origin = (child in node_origin) ? node_origin[child] : 0
         key = kind == "mapping" ? mapping_key[source, i] : ""
         found = (origin in origin_index) ? origin_index[origin] : 0
         if (!found || (kind == "mapping" && mapping_key[target, found] != key) || (origin in seen)) {
@@ -308,7 +308,7 @@ function presentation_track_sequence_append(target, source,    parent, header, f
     }
     for (i = 1; i <= sequence_count[target]; i++) {
         child = sequence_child[source, i]
-        origin = node_origin[child]
+        origin = (child in node_origin) ? node_origin[child] : 0
         if (origin != sequence_child[target, i]) {
             return 0
         }
@@ -342,7 +342,7 @@ function presentation_track_mapping_append(target, source,    first, after, raw,
             return 0
         }
         child = mapping_child[source, i]
-        origin = node_origin[child]
+        origin = (child in node_origin) ? node_origin[child] : 0
         if (origin != mapping_child[target, i]) {
             return 0
         }

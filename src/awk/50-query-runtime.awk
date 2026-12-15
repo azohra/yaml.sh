@@ -790,7 +790,7 @@ function expression_type_name(node,    resolved, tag) {
 }
 
 function expression_clone_shell(resolved,    clone) {
-    clone = new_node(node_kind[resolved], 0, node_value[resolved], node_type[resolved], node_tag_of(resolved))
+    clone = new_node(node_kind[resolved], 0, (resolved in node_value ? node_value[resolved] : ""), (resolved in node_type ? node_type[resolved] : ""), node_tag_of(resolved))
     if (inplace_mode || explain_mode || (resolved in node_origin)) {
         node_origin[clone] = (resolved in node_origin) ? node_origin[resolved] : resolved
     }
@@ -877,8 +877,8 @@ function expression_attach_missing(node,    parent, key) {
     if (parent in expression_missing_parent) {
         if (node_kind[parent] == "scalar" && node_type[parent] == "null") {
             node_kind[parent] = "mapping"
-            node_type[parent] = ""
-            node_value[parent] = ""
+            delete node_type[parent]
+            delete node_value[parent]
         }
         expression_attach_missing(parent)
     }
@@ -890,10 +890,12 @@ function expression_attach_missing(node,    parent, key) {
 }
 
 function expression_node_state_equal(left, right,    i) {
-    if (node_kind[left] != node_kind[right] || node_type[left] != node_type[right] ||
-        node_value[left] != node_value[right] || node_tag_of(left) != node_tag_of(right) ||
+    if (node_kind[left] != node_kind[right] || node_tag_of(left) != node_tag_of(right) ||
         node_anchor_of(left) != node_anchor_of(right)) {
         return 0
+    }
+    if (node_kind[left] == "scalar") {
+        return node_type[left] == node_type[right] && node_value[left] == node_value[right]
     }
     if (node_kind[left] == "alias") {
         return node_value[left] == node_value[right]
@@ -942,8 +944,10 @@ function expression_replace_node(target, source, already_cloned,    clone, has_p
     if (has_document) saved_document = node_document[target]
     expression_clear_node(target)
     node_kind[target] = node_kind[clone]
-    node_value[target] = node_value[clone]
-    node_type[target] = node_type[clone]
+    if (clone in node_value) node_value[target] = node_value[clone]
+    else delete node_value[target]
+    if (clone in node_type) node_type[target] = node_type[clone]
+    else delete node_type[target]
     if (has_any_tag) {
         if (clone in node_tag) node_tag[target] = node_tag[clone]
         else delete node_tag[target]
@@ -1473,8 +1477,8 @@ function expression_deep_merge(left, right, flags,    left_node, right_node, res
 function expression_arithmetic(left, right, operator,    left_node, right_node, left_type, right_type, result_type, value, result, i, collection, key, child, existing, merge_free, count) {
     left_node = resolve_alias(left)
     right_node = resolve_alias(right)
-    left_type = node_type[left_node]
-    right_type = node_type[right_node]
+    left_type = node_kind[left_node] == "scalar" ? node_type[left_node] : ""
+    right_type = node_kind[right_node] == "scalar" ? node_type[right_node] : ""
 
     if (operator == "+" && left_type == "null") {
         return expression_clone_node(right_node)
@@ -1771,7 +1775,7 @@ function expression_evaluate_context(kind, expression, input,    output, middle,
                 key = (node in node_file_index) ? node_file_index[node] : input_file_index + 0
                 expression_stream_push(output, expression_scalar(key "", "int"))
             } else {
-                expression_stream_push(output, expression_scalar((node_document[node] + 0) "", "int"))
+                expression_stream_push(output, expression_scalar(((node in node_document) ? node_document[node] + 0 : 0) "", "int"))
             }
         }
         return output
@@ -1801,9 +1805,9 @@ function expression_evaluate_context(kind, expression, input,    output, middle,
         node = expression_stream_node[input, i]
         resolved = resolve_alias(node)
         if (kind == "node_line") {
-            expression_stream_push(output, expression_scalar((node_line[node] + 0) "", "int"))
+            expression_stream_push(output, expression_scalar(((node in node_line) ? node_line[node] : 0) "", "int"))
         } else if (kind == "node_column") {
-            expression_stream_push(output, expression_scalar((node_column[node] + 0) "", "int"))
+            expression_stream_push(output, expression_scalar(((node in node_column) ? node_column[node] : 0) "", "int"))
         } else if (kind == "node_tag") {
             expression_stream_push(output, expression_scalar(expression_type_name(resolved), "string"))
         } else if (kind == "node_anchor") {
@@ -1820,12 +1824,12 @@ function expression_evaluate_context(kind, expression, input,    output, middle,
         } else if (kind == "node_foot_comment") {
             expression_stream_push(output, expression_scalar((has_any_comment && (node in node_foot_comment)) ? node_foot_comment[node] : "", "string"))
         } else if (kind == "node_key" && (node in node_parent)) {
-            key = node_parent_edge[node]
+            key = (node in node_parent_edge) ? node_parent_edge[node] : ""
             result_node = substr(key, 1, 6) == "index " ? expression_scalar(substr(key, 7), "int") : expression_scalar(substr(key, 5), "string")
             node_origin[result_node] = node
             if (substr(key, 1, 4) == "key ") node_key_reference[result_node] = 1
-            node_line[result_node] = substr(key, 1, 4) == "key " && (node in node_key_line) ? node_key_line[node] : (node_line[node] + 0)
-            node_column[result_node] = substr(key, 1, 4) == "key " ? ((node in node_key_column) ? node_key_column[node] : node_indent[node] + 1) : (node_column[node] + 0)
+            node_line[result_node] = substr(key, 1, 4) == "key " && (node in node_key_line) ? node_key_line[node] : ((node in node_line) ? node_line[node] : 0)
+            node_column[result_node] = substr(key, 1, 4) == "key " ? ((node in node_key_column) ? node_key_column[node] : ((node in node_indent) ? node_indent[node] : 0) + 1) : ((node in node_column) ? node_column[node] : 0)
             if (has_any_comment) {
                 if (substr(key, 1, 4) == "key ") {
                     if (node in node_key_head_comment) node_head_comment[result_node] = node_key_head_comment[node]
