@@ -1,4 +1,4 @@
-function expression_evaluate_base(kind, expression, input,    output, middle, left_stream, right_stream, single, node, child, i, j, collection, key, argument_stream, argument, result_node, variable, previous, had, accumulator, update_stream, partial_count, next_count, partial, partials, nexts) {
+function expression_evaluate_base(kind, expression, input,    output, middle, left_stream, right_stream, single, node, child, i, j, collection, key, argument_stream, argument, result_node, variable, previous, had, accumulator, partial_count, next_count, partial, partials, nexts) {
     if (kind == "pipe") {
         middle = expression_evaluate(expression_left[expression], input)
         return expression_evaluate(expression_right[expression], middle)
@@ -235,11 +235,10 @@ function expression_evaluate_base(kind, expression, input,    output, middle, le
             left_stream = expression_evaluate(expression_left[expression], input)
             right_stream = expression_evaluate(expression_right[expression], input)
             accumulator = expression_stream_first_or_null(right_stream)
+            expression_accumulator_owned = 0
             for (j = 1; j <= expression_stream_count[left_stream]; j++) {
                 expression_variable_node[variable] = expression_stream_node[left_stream, j]
-                single = expression_stream_single(accumulator)
-                update_stream = expression_evaluate(expression_child[expression, 1], single)
-                accumulator = expression_stream_first_or_null(update_stream)
+                accumulator = expression_reduce_step(expression_child[expression, 1], accumulator)
             }
             expression_stream_push(output, accumulator)
             if (had) {
@@ -254,11 +253,10 @@ function expression_evaluate_base(kind, expression, input,    output, middle, le
             left_stream = expression_evaluate(expression_left[expression], single)
             right_stream = expression_evaluate(expression_right[expression], single)
             accumulator = expression_stream_first_or_null(right_stream)
+            expression_accumulator_owned = 0
             for (j = 1; j <= expression_stream_count[left_stream]; j++) {
                 expression_variable_node[variable] = expression_stream_node[left_stream, j]
-                single = expression_stream_single(accumulator)
-                update_stream = expression_evaluate(expression_child[expression, 1], single)
-                accumulator = expression_stream_first_or_null(update_stream)
+                accumulator = expression_reduce_step(expression_child[expression, 1], accumulator)
             }
             expression_stream_push(output, accumulator)
         }

@@ -135,7 +135,7 @@ function expression_apply_delete(target,    input_target, mutation_path) {
 # shifts the container for each, so when every container's targets arrive in
 # document order they are marked first and each container is compacted once.
 function expression_apply_deletes(targets, target_count,    i, j, target, parent, parents, parent_count, limit, position, line_uses, line, previous, doomed, child, key, kept) {
-    if (target_count > 1 && !explain_mode) {
+    if (target_count > 1) {
         for (i = target_count; i >= 1; i--) {
             target = targets[i]
             parent = (target in node_parent) ? node_parent[target] : 0
@@ -173,6 +173,10 @@ function expression_apply_deletes(targets, target_count,    i, j, target, parent
         }
         doomed[target] = 1
         expression_mark_changed(target)
+        # Later siblings are the only entries gone so far, so paths still hold.
+        if (explain_mode && explain_input_target(target)) {
+            explain_record_mutation("delete", explain_path(target), target)
+        }
     }
     for (i = 1; i <= parent_count; i++) {
         parent = parents[i]
@@ -1477,7 +1481,7 @@ function expression_arithmetic_number(value, value_type,    rendered) {
     return expression_scalar(rendered, value_type)
 }
 
-function expression_deep_merge(left, right, flags,    left_node, right_node, result, collection, i, key, child, existing, merged, only_existing, only_new, append_arrays, deep_arrays, merge_free, count) {
+function expression_deep_merge(left, right, flags,    left_node, right_node, result, i, child, existing, merged, only_existing, only_new, append_arrays, deep_arrays) {
     left_node = resolve_alias(left)
     right_node = resolve_alias(right)
     only_existing = index(flags, "?") > 0
@@ -1519,38 +1523,120 @@ function expression_deep_merge(left, right, flags,    left_node, right_node, res
         return only_new ? expression_clone_node(left_node) : expression_clone_node(right_node)
     }
     result = expression_clone_node(left_node)
-    merge_free = !(right_node in mapping_has_merge)
-    if (merge_free) {
-        count = mapping_count[right_node]
-    } else {
-        collection = mapping_key_set(right_node)
-        count = collection_count[collection]
-    }
-    for (i = 1; i <= count; i++) {
-        key = merge_free ? mapping_key[right_node, i] : collection_key[collection, i]
-        child = merge_free ? mapping_child[right_node, i] : mapping_lookup(right_node, key)
-        existing = mapping_lookup(result, key)
-        if (!existing) {
-            if (!only_existing) {
-                add_mapping(result, key, expression_clone_node(child), 0, 0)
-            }
-        } else if (node_kind[resolve_alias(existing)] == "mapping" && node_kind[resolve_alias(child)] == "mapping") {
-            merged = expression_deep_merge(existing, child, flags)
-            expression_replace_node(existing, merged, 1)
-        } else if (node_kind[resolve_alias(existing)] == "sequence" && node_kind[resolve_alias(child)] == "sequence" &&
-            (deep_arrays || (append_arrays && !only_new))) {
-            merged = expression_deep_merge(existing, child, flags)
-            expression_replace_node(existing, merged, 1)
-        } else if (only_new) {
-            continue
-        } else {
-            expression_replace_node(existing, child)
-        }
-    }
+    expression_merge_entries(result, right_node, flags, 0)
     return result
 }
 
-function expression_arithmetic(left, right, operator,    left_node, right_node, left_type, right_type, result_type, value, result, i, collection, key, child, existing, merge_free, count) {
+# Merge the entries of source into target. The caller owns target: nothing else
+# can reach it. When it owns source too, entries move across instead of being cloned.
+function expression_merge_entries(target, source, flags, owns_source,    collection, count, merge_free, i, key, child, existing, existing_kind, child_kind, only_new, merge_arrays) {
+    only_new = index(flags, "n") > 0
+    merge_arrays = index(flags, "d") > 0 || (index(flags, "+") > 0 && !only_new)
+    merge_free = !(source in mapping_has_merge)
+    if (merge_free) {
+        count = mapping_count[source]
+    } else {
+        collection = mapping_key_set(source)
+        count = collection_count[collection]
+    }
+    for (i = 1; i <= count; i++) {
+        key = merge_free ? mapping_key[source, i] : collection_key[collection, i]
+        child = merge_free ? mapping_child[source, i] : mapping_lookup(source, key)
+        existing = mapping_lookup(target, key)
+        if (!existing) {
+            if (index(flags, "?") == 0) {
+                add_mapping(target, key, owns_source ? child : expression_clone_node(child), 0, 0)
+            }
+            continue
+        }
+        existing_kind = node_kind[resolve_alias(existing)]
+        child_kind = node_kind[resolve_alias(child)]
+        if (existing_kind == "mapping" && child_kind == "mapping" && !inplace_mode) {
+            expression_merge_entries(existing, resolve_alias(child), flags, owns_source)
+        } else if (existing_kind == "mapping" && child_kind == "mapping") {
+            # Source edits learn about a nested change from the replacement.
+            expression_replace_node(existing, expression_deep_merge(existing, child, flags), 1)
+        } else if (merge_arrays && existing_kind == "sequence" && child_kind == "sequence") {
+            expression_replace_node(existing, expression_deep_merge(existing, child, flags), 1)
+        } else if (!only_new) {
+            expression_replace_node(existing, child, owns_source)
+        }
+    }
+}
+
+# Add the items or entries of source to target, under the same ownership rules.
+function expression_add_entries(target, source, owns_source,    collection, count, merge_free, i, key, child, existing) {
+    if (node_kind[source] == "sequence") {
+        count = sequence_count[source]
+        for (i = 1; i <= count; i++) {
+            child = sequence_child[source, i]
+            add_sequence(target, owns_source ? child : expression_clone_node(child), 0)
+        }
+        return
+    }
+    merge_free = !(source in mapping_has_merge)
+    if (merge_free) {
+        count = mapping_count[source]
+    } else {
+        collection = mapping_key_set(source)
+        count = collection_count[collection]
+    }
+    for (i = 1; i <= count; i++) {
+        key = merge_free ? mapping_key[source, i] : collection_key[collection, i]
+        child = merge_free ? mapping_child[source, i] : mapping_lookup(source, key)
+        existing = mapping_lookup(target, key)
+        if (existing) {
+            expression_replace_node(existing, child, owns_source)
+        } else {
+            add_mapping(target, key, owns_source ? child : expression_clone_node(child), 0, 0)
+        }
+    }
+}
+
+# Run one reducer step. A body such as ". + [$x]" or ". * {...}" rebuilds the whole
+# accumulator, so once an earlier step has produced a private one, extend it in place.
+function expression_reduce_step(body, accumulator,    operator, single, right_stream, right, kind, result, was_owned, i) {
+    was_owned = expression_accumulator_owned
+    single = expression_stream_single(accumulator)
+    operator = expression_kind[body] == "arithmetic" ? substr(expression_value[body], 1, 1) : ""
+    if ((operator != "+" && operator != "*") || expression_kind[expression_left[body]] != "identity") {
+        result = expression_stream_first_or_null(expression_evaluate(body, single))
+        expression_accumulator_owned = 0
+        return result
+    }
+    right_stream = expression_evaluate(expression_right[body], single)
+    # A nested reducer on the right side leaves its own answer behind.
+    expression_accumulator_owned = 0
+    if (expression_stream_count[right_stream] != 1) {
+        result = 0
+        for (i = 1; i <= expression_stream_count[right_stream]; i++) {
+            right = expression_arithmetic(accumulator, expression_stream_node[right_stream, i], expression_value[body])
+            if (i == 1) result = right
+        }
+        return result ? result : expression_null()
+    }
+    right = resolve_alias(expression_stream_node[right_stream, 1])
+    accumulator = resolve_alias(accumulator)
+    kind = node_kind[accumulator]
+    if (node_kind[right] != kind || !(kind == "mapping" || (kind == "sequence" && operator == "+"))) {
+        return expression_arithmetic(accumulator, right, expression_value[body])
+    }
+    if (was_owned) {
+        # Array and object constructors already return nodes nothing else holds.
+        if (expression_kind[expression_right[body]] != "array" && expression_kind[expression_right[body]] != "object") {
+            right = expression_clone_node(right)
+        }
+        if (operator == "+") expression_add_entries(accumulator, right, 1)
+        else expression_merge_entries(accumulator, right, substr(expression_value[body], 2), 1)
+        result = accumulator
+    } else {
+        result = expression_arithmetic(accumulator, right, expression_value[body])
+    }
+    expression_accumulator_owned = 1
+    return result
+}
+
+function expression_arithmetic(left, right, operator,    left_node, right_node, left_type, right_type, result_type, value, result) {
     left_node = resolve_alias(left)
     right_node = resolve_alias(right)
     left_type = node_kind[left_node] == "scalar" ? node_type[left_node] : ""
@@ -1588,33 +1674,13 @@ function expression_arithmetic(left, right, operator,    left_node, right_node, 
     }
     if (operator == "+" && node_kind[left_node] == "sequence" && node_kind[right_node] == "sequence") {
         result = new_node("sequence", 0, "", "", "")
-        for (i = 1; i <= sequence_count[left_node]; i++) {
-            add_sequence(result, expression_clone_node(sequence_child[left_node, i]), 0)
-        }
-        for (i = 1; i <= sequence_count[right_node]; i++) {
-            add_sequence(result, expression_clone_node(sequence_child[right_node, i]), 0)
-        }
+        expression_add_entries(result, left_node, 0)
+        expression_add_entries(result, right_node, 0)
         return result
     }
     if (operator == "+" && node_kind[left_node] == "mapping" && node_kind[right_node] == "mapping") {
         result = expression_clone_node(left_node)
-        merge_free = !(right_node in mapping_has_merge)
-        if (merge_free) {
-            count = mapping_count[right_node]
-        } else {
-            collection = mapping_key_set(right_node)
-            count = collection_count[collection]
-        }
-        for (i = 1; i <= count; i++) {
-            key = merge_free ? mapping_key[right_node, i] : collection_key[collection, i]
-            child = merge_free ? mapping_child[right_node, i] : mapping_lookup(right_node, key)
-            existing = mapping_lookup(result, key)
-            if (existing) {
-                expression_replace_node(existing, child)
-            } else {
-                add_mapping(result, key, expression_clone_node(child), 0, 0)
-            }
-        }
+        expression_add_entries(result, right_node, 0)
         return result
     }
     if (substr(operator, 1, 1) == "*" &&
