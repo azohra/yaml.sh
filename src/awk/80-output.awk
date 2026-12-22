@@ -113,6 +113,7 @@ function output_transaction_files(query,    file, last_file, start_nodes, marker
         }
         if (expression_file_changed[file]) {
             source_edit_compile(input_file_start_line[file], input_file_end_line[file], file)
+            validate_written_aliases(file)
             if (preserve_only_mode && !presentation_possible) {
                 fail("preserve-only edit would produce overlapping source edits: " input_file_name[file])
             }

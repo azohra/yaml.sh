@@ -45,6 +45,55 @@ function validate_aliases(start_alias,    i, node, parent) {
     }
 }
 
+# An edit can remove an anchor, or move it below an alias that needs it.
+function validate_written_aliases(file_filter,    document, i, node) {
+    if (!alias_node_count && !key_alias_count) return
+    for (document = 0; document <= document_index; document++) {
+        if (!(document in document_root) || (file_filter != "" && document_file_index[document] != file_filter)) continue
+        validate_written_node(document_root[document])
+    }
+    # Preserved source still spells these keys as aliases.
+    for (i = 1; i <= key_alias_count && presentation_possible; i++) {
+        node = key_alias_node[i]
+        if (!node_parent_of(node) && !(node in root_document) && !(node_line[node] in presentation_deleted_line)) continue
+        if (file_filter != "" && expression_input_file(node) != file_filter) continue
+        if (!(node in written_node) || node_value[node] != key_alias_value[i]) {
+            fail("this edit changes &" key_alias_name[i] " while the key *" key_alias_name[i] " still uses it; update or delete the key too")
+        }
+    }
+}
+
+function validate_written_node(node,    i, copy) {
+    if (node_kind[node] == "alias") {
+        # Edits such as += rebuild a collection from copies of its entries. An
+        # alias follows its value to an unchanged copy.
+        copy = written_copy[alias_target[node]]
+        if (!(alias_target[node] in written_node) && copy && (node_anchor_of(copy) == "" || node_anchor_of(copy) == node_value[node]) &&
+            json_compact_text(alias_target[node]) == json_compact_text(copy)) {
+            node_anchor[copy] = node_value[node]
+            alias_target[node] = copy
+        }
+        # An anchor on a mapping key is outside the graph, and stays in the
+        # source for as long as the source is preserved.
+        if (presentation_possible && !(alias_target[node] in written_node) && !node_parent_of(alias_target[node]) &&
+            !(node_line[alias_target[node]] in presentation_deleted_line)) return
+        if (!(alias_target[node] in written_node) || node_anchor_of(alias_target[node]) != node_value[node]) {
+            fail("this edit removes the anchor &" node_value[node] " while *" node_value[node] " still uses it; update or delete the alias too")
+        }
+        return
+    }
+    written_node[node] = 1
+    if ((node in node_origin) && !(node_origin[node] in written_copy)) written_copy[node_origin[node]] = node
+    if (node_kind[node] == "mapping") {
+        for (i = 1; i <= mapping_count[node]; i++) {
+            validate_written_node(mapping_child[node, i])
+            if ((node SUBSEP i) in mapping_merge) validate_merge_source(mapping_child[node, i], node_line[mapping_child[node, i]] + 0)
+        }
+    } else if (node_kind[node] == "sequence") {
+        for (i = 1; i <= sequence_count[node]; i++) validate_written_node(sequence_child[node, i])
+    }
+}
+
 function validate_merge_source(node, source_line,    resolved, i) {
     resolved = resolve_alias(node)
     if (node_kind[resolved] == "mapping") {

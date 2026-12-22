@@ -202,7 +202,9 @@ function parse_scalar_key(value, source_line,    remainder, tag, anchor, node, r
                 fail("collection-valued mapping keys are not supported on line " source_line)
             }
             parsed_key_is_merge = 0
-            return node_value[resolved]
+            key_alias_node[++key_alias_count] = resolved
+            key_alias_name[key_alias_count] = alias_name
+            return key_alias_value[key_alias_count] = node_value[resolved]
         }
         last = substr(remainder, length(remainder), 1)
         if ((first == "\"" && last != "\"") || (first == SQ && last != SQ)) {

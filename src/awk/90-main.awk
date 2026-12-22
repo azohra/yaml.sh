@@ -234,6 +234,7 @@ END {
         } else if (inplace_mode) {
             transform_all_documents(query, "")
             source_edit_compile(1, NR, 0)
+            validate_written_aliases("")
             if (preserve_only_mode && !presentation_possible) {
                 fail("preserve-only edit would produce overlapping source edits")
             }

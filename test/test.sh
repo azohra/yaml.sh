@@ -300,6 +300,65 @@ testExpressionVariablesAndDynamicIndexes() {
     assertEquals '{"a":{"b":"changed","c":"also"}}' "$(printf '%s\n' 'a:' '  b: one' '  c: two' | ./ysh --json '.a ref $target | $target.b = "changed" | $target.c = "also"')"
 }
 
+assertInplaceEdit() {
+    printf '%b' "$1" > "$SHUNIT_TMPDIR/inplace.yml"
+    ./ysh -i "$2" "$SHUNIT_TMPDIR/inplace.yml"
+    assertEquals "$2" "$(printf '%b' "$3")" "$(cat "$SHUNIT_TMPDIR/inplace.yml")"
+}
+
+testInplaceEditsInsideListItems() {
+    assertInplaceEdit 'm:\n  - x: 1\n    y: 2\n  - 3\n' '.m[0].z = 3' 'm:\n  - x: 1\n    y: 2\n    z: 3\n  - 3\n'
+    assertInplaceEdit 'm:\n  - x: |\n      z\n    y: 2\n' '.m[0].x = "a"' 'm:\n  - x: |-\n      a\n    y: 2\n'
+    assertInplaceEdit 'm:\n  - x:\n    - 1\n    y: 2\n' '.m[0].x += [2]' 'm:\n  - x:\n    - 1\n    - 2\n    y: 2\n'
+    assertInplaceEdit 'm:\n  - - 1\n    - 2\n  - - 3\n' '.m[0][0] = 5' 'm:\n  - - 5\n    - 2\n  - - 3\n'
+    assertInplaceEdit 'm:\n  - - 1\n    - 2\n  - - 3\n' 'del(.m[0])' 'm:\n  - - 3\n'
+    for first_entry in 'x: 1' 'x: [1]' '- 1'; do
+        printf 'm:\n  - %s\n    %s\n' "$first_entry" "$(echo "$first_entry" | sed 's/x/y/;s/1/2/')" > "$SHUNIT_TMPDIR/inplace.yml"
+        expected=$(./ysh --json 'del(.m[0][] | select(line == 2))' "$SHUNIT_TMPDIR/inplace.yml")
+        ./ysh -i 'del(.m[0][] | select(line == 2))' "$SHUNIT_TMPDIR/inplace.yml"
+        assertEquals "$first_entry" "$expected" "$(./ysh --json . "$SHUNIT_TMPDIR/inplace.yml")"
+        assertContains "$expected" 2
+    done
+}
+
+testInplaceEditsKeepTheQueriedValue() {
+    assertInplaceEdit 'x: [1,\n  2]\n# y\ny: 1\n' 'del(.x)' '# y\ny: 1\n'
+    assertInplaceEdit 'm: # c\n  x: 1\n\nb: 2\n' 'del(.m.x)' 'm: {} # c\n\nb: 2\n'
+    assertInplaceEdit 'm:\n  - 1\n  - 2\nb: 2\n' 'del(.m[])' 'm: []\nb: 2\n'
+    assertInplaceEdit 'x: 1\n' 'del(.x)' '{}\n'
+    assertInplaceEdit 'x:\nl:\n  -\n  - 2\n' '.x = 1 | .l[0] = 1' 'x: 1\nl:\n  - 1\n  - 2\n'
+    assertInplaceEdit 'k: |\n  text # no\nb: 1\n' '.k = 4' 'k: 4\nb: 1\n'
+    assertInplaceEdit 'k: |\n  text\n' '.k = "  x"' 'k: "  x"\n'
+    assertInplaceEdit 'k:\t1\nc: |\n  a\n   \n' '.k = 7 | .d = 1' 'k: 7\nc: |\n  a\n   \nd: 1\n'
+    printf "k: 'a'\n" > "$SHUNIT_TMPDIR/inplace.yml"
+    ./ysh -i '.k = "a\nb"' "$SHUNIT_TMPDIR/inplace.yml"
+    assertEquals 'k: "a\nb"' "$(cat "$SHUNIT_TMPDIR/inplace.yml")"
+    assertInplaceEdit 'k: a\n  b\nc: 1\n' '.k = 7' 'k: 7\nc: 1\n'
+    assertInplaceEdit 'k:\n  a\n  b\n' '.k = 7' 'k: 7\n'
+    assertInplaceEdit '? k\n: 1\nc: 1\n' 'del(.k)' 'c: 1\n'
+    assertInplaceEdit '- |+\n  a\n\n' '. += [7]' '- |+\n  a\n\n- 7\n'
+    assertInplaceEdit 'k: |-\n  a\n  \tb\n' '.c = 1' 'k: |-\n  a\n  \tb\nc: 1\n'
+    assertInplaceEdit '? k\n: |2\n    a\n  b\nf: >2\n    a\n\n  b\nc: 1\n' '.c = 2' '? k\n: |2\n    a\n  b\nf: >2\n    a\n\n  b\nc: 2\n'
+    assertInplaceEdit '? k\n: 1\nt: |2\n    a\n  b\nc: 1\n' 'del(.k)' 't: |2\n    a\n  b\nc: 1\n'
+}
+
+testInplaceEditsKeepAliasesValid() {
+    assertInplaceEdit 'base: &A {a: 1}\nuse: *A\n' '.base = 5' 'base: &A 5\nuse: *A\n'
+    assertInplaceEdit 'base: &A {a: 1}\nuse: *A\nc: 1\n' 'del(.base, .use)' 'c: 1\n'
+    assertInplaceEdit 'l:\n  - &A a\nuse: *A\n' '.l += [7]' 'l:\n  - &A a\n  - 7\nuse: *A\n'
+    assertInplaceEdit 'l: [&A a]\nuse: *A\nin: *A\n' '.l += [7]' 'l: [&A a, 7]\nuse: *A\nin: *A\n'
+    assertInplaceEdit 'l: [&L {z: 1}, !t [2]]\nuse: *L\n' '.l += [7]' 'l: [&L {z: 1}, !t [2], 7]\nuse: *L\n'
+    assertInplaceEdit '&k a: 1\nb: *k\n' '.c = 1' '&k a: 1\nb: *k\nc: 1\n'
+    printf 'base: &A {a: 1, b: &I 2}\nuse: *I\nin:\n  <<: *A\n' > "$SHUNIT_TMPDIR/inplace.yml"
+    before=$(cat "$SHUNIT_TMPDIR/inplace.yml")
+    printf 'a: &k x\n*k : 1\n' > "$SHUNIT_TMPDIR/key.yml"
+    assertContains "$(./ysh -i 'del(.a)' "$SHUNIT_TMPDIR/key.yml" 2>&1)" 'while the key *k still uses it'
+    assertContains "$(./ysh -i 'del(.base)' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'removes the anchor &I while *I still uses it'
+    assertContains "$(./ysh -i '.base = {"b": 1}' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'removes the anchor &I'
+    assertContains "$(./ysh -i 'del(.use) | .base = 5' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'merge source'
+    assertEquals "$before" "$(cat "$SHUNIT_TMPDIR/inplace.yml")"
+}
+
 testExpressionReduceAndDeepMerge() {
     assertEquals '20170' "$(./ysh --json 'reduce .services[].port as $port (0; . + $port)' test/expressions.yml)"
     assertEquals '6' "$(./ysh -n --json '[1, 2, 3][] as $item ireduce (0; . + $item)')"

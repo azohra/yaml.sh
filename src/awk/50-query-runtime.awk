@@ -197,6 +197,7 @@ function expression_apply_deletes(targets, target_count,    i, j, target, parent
                 delete mapping_child[parent, j]
             }
             mapping_count[parent] = kept
+            if (!kept) presentation_track_emptied(parent)
         } else {
             for (j = 1; j <= sequence_count[parent]; j++) {
                 child = sequence_child[parent, j]
@@ -207,6 +208,7 @@ function expression_apply_deletes(targets, target_count,    i, j, target, parent
             }
             for (j = kept + 1; j <= sequence_count[parent]; j++) delete sequence_child[parent, j]
             sequence_count[parent] = kept
+            if (!kept) presentation_track_emptied(parent)
         }
     }
 }
@@ -1004,7 +1006,7 @@ function expression_node_state_equal(left, right,    i) {
     return 1
 }
 
-function expression_replace_node(target, source, already_cloned,    clone, has_parent, saved_parent, has_edge, saved_edge, has_line, saved_line, has_document, saved_document, i, key, child, clone_has_merge) {
+function expression_replace_node(target, source, already_cloned,    clone, has_parent, saved_parent, has_edge, saved_edge, has_line, saved_line, has_document, saved_document, saved_anchor, i, key, child, clone_has_merge) {
     expression_last_replace_changed = 0
     if (resolve_alias(target) == resolve_alias(source) && !(target in expression_missing_parent)) {
         return target
@@ -1022,6 +1024,7 @@ function expression_replace_node(target, source, already_cloned,    clone, has_p
     if (has_line) saved_line = node_line[target]
     has_document = target in node_document
     if (has_document) saved_document = node_document[target]
+    saved_anchor = has_any_anchor ? node_anchor_of(target) : ""
     expression_clear_node(target)
     node_kind[target] = node_kind[clone]
     if (clone in node_value) node_value[target] = node_value[clone]
@@ -1031,6 +1034,12 @@ function expression_replace_node(target, source, already_cloned,    clone, has_p
     if (has_any_tag) {
         if (clone in node_tag) node_tag[target] = node_tag[clone]
         else delete node_tag[target]
+    }
+    # The anchor belongs to the place, so aliases follow it to the new value.
+    if (saved_anchor != "" && node_kind[target] != "alias") node_anchor[target] = saved_anchor
+    if (has_any_style && (node_style_of(target) == "literal" || node_style_of(target) == "folded") &&
+        (node_kind[target] != "scalar" || node_type[target] != "string" || node_value[target] ~ /^[[:space:]]|^$/)) {
+        delete node_style[target]
     }
     if (has_line) node_line[target] = saved_line
     if (has_document) node_document[target] = saved_document
@@ -1108,6 +1117,7 @@ function expression_delete_node(target,    parent, i, j, key, child, has_merge, 
                 }
                 if (!still_has_merge) delete mapping_has_merge[parent]
             }
+            if (!mapping_count[parent]) presentation_track_emptied(parent)
             expression_last_delete_changed = 1
             return
         }
@@ -1123,6 +1133,7 @@ function expression_delete_node(target,    parent, i, j, key, child, has_merge, 
             }
             delete sequence_child[parent, sequence_count[parent]]
             sequence_count[parent]--
+            if (!sequence_count[parent]) presentation_track_emptied(parent)
             expression_last_delete_changed = 1
             return
         }

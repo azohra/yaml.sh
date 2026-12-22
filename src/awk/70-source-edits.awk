@@ -21,37 +21,31 @@ function presentation_plain_safe(value,    lowered) {
     return 1
 }
 
-function presentation_scalar_text(node, original,    quote, value, properties, remainder, space, token, rendered) {
+function presentation_scalar_text(node, original,    quote, value, properties, remainder, space, rendered) {
     value = node_value[node]
     original = trim(original)
-    properties = ""
+    properties = yaml_properties(node)
     remainder = original
     while (substr(remainder, 1, 1) == "&" || substr(remainder, 1, 1) == "!") {
         space = match(remainder, /[[:space:]]/)
         if (!space) {
             break
         }
-        token = substr(remainder, 1, space - 1)
-        if (properties != "") {
-            properties = properties " "
-        }
-        properties = properties token
         remainder = trim(substr(remainder, space + 1))
     }
     original = remainder
     if (node_type[node] != "string") {
-        rendered = yaml_scalar_text(node)
-        return properties == "" ? rendered : properties " " rendered
+        return yaml_scalar_text(node)
     }
     quote = SQ
-    if (node_style_of(node) == "single") {
+    if (node_style_of(node) == "single" && !index(value, "\n")) {
         gsub(quote, quote quote, value)
         rendered = quote value quote
     } else if (node_style_of(node) == "double") {
         rendered = json_quote(value)
     } else if (node_style_of(node) == "plain" && presentation_plain_safe(value)) {
         rendered = value
-    } else if (substr(original, 1, 1) == quote && substr(original, length(original), 1) == quote) {
+    } else if (substr(original, 1, 1) == quote && substr(original, length(original), 1) == quote && !index(value, "\n")) {
         gsub(quote, quote quote, value)
         rendered = quote value quote
     } else if (substr(original, 1, 1) == "\"") {
@@ -64,16 +58,85 @@ function presentation_scalar_text(node, original,    quote, value, properties, r
     return properties == "" ? rendered : properties " " rendered
 }
 
+# Lines inside a block scalar may continue with tabs, unlike YAML indentation.
+function presentation_spaces(raw,    pos) {
+    pos = match(raw, /[^ ]/)
+    return pos ? pos - 1 : length(raw)
+}
+
+# Explicit keys put "?" and ":" on lines of their own, and a key without a value
+# can be followed by nothing at all.
+function presentation_explicit_entry(line,    text) {
+    text = raw_input_line[line]
+    sub(/^[[:space:]]*(-[[:space:]]+)*/, "", text)
+    return text == "" || text ~ /^[?:]([[:space:]]|$)/
+}
+
+# A value can start or continue below the line that introduces it.
+function presentation_continues(target,    line, end) {
+    end = presentation_span_end(target)
+    for (line = node_line[target] + 1; line <= end; line++) {
+        if (trim(raw_input_line[line]) !~ /^(#.*)?$/) return 1
+    }
+    return 0
+}
+
+# Sequence dashes can share a line with what they contain, as in "- - a: 1".
+# A node starts after the dashes of the sequences around it.
+function presentation_indent(node, line,    raw, indent, parent, dashes, width) {
+    raw = raw_input_line[line]
+    indent = presentation_spaces(raw)
+    if (substr(raw, indent + 1, 1) != "-") return indent
+    parent = node_parent_of(node)
+    if (node_kind[parent] == "mapping") {
+        dashes = -1
+    } else {
+        dashes = 0
+        while (parent && node_line[parent] == line && node_kind[node_parent_of(parent)] == "sequence") {
+            dashes++
+            parent = node_parent_of(parent)
+        }
+    }
+    while (dashes-- != 0 && match(substr(raw, indent + 1), /^-[[:space:]]+/)) {
+        width = RLENGTH
+        if (node_kind[node_parent_of(node)] == "sequence" && substr(raw, indent + width + 1, 1) != "-") break
+        indent += width
+    }
+    return indent
+}
+
+# A collection that lost its last entry has to say that it is empty.
+function presentation_track_emptied(node,    line, raw, i, end) {
+    if (!inplace_mode || !presentation_possible || presentation_flow_owner(node)) return
+    line = node_line[node]
+    raw = raw_input_line[line]
+    sub(/\r$/, "", raw)
+    if (!node_parent_of(node) || line < 1 || line in presentation_line_node || line in presentation_deleted_line ||
+        raw !~ /:[[:space:]]*(#.*)?$/ || find_top_level_colon(trim(raw), 1) == 0) {
+        presentation_possible = 0
+        return
+    }
+    end = presentation_span_end(node)
+    for (i = line + 1; i <= end; i++) {
+        if (!(i in presentation_deleted_line) && trim(raw_input_line[i]) !~ /^(#.*)?$/) {
+            presentation_possible = 0
+            return
+        }
+    }
+    presentation_line_node[line] = node
+}
+
 function presentation_attached_start(child, lower_bound,    line, raw, indent) {
     line = node_line[child]
-    indent = indentation(raw_input_line[line], line)
+    indent = presentation_spaces(raw_input_line[line])
     while (line > lower_bound) {
         raw = raw_input_line[line - 1]
-        if (trim(raw) == "") {
+        # Longer blank lines can be the last text of a block scalar above.
+        if (trim(raw) == "" && length(raw) <= indent) {
             line--
             continue
         }
-        if (trim(raw) ~ /^#/ && indentation(raw, line - 1) >= indent) {
+        if (trim(raw) ~ /^#/ && presentation_spaces(raw) >= indent) {
             line--
             continue
         }
@@ -175,7 +238,7 @@ function presentation_track_comment(node, property, as_key, value,    source, st
         for (i = start; i <= end; i++) {
             if (trim(raw_input_line[i]) !~ /^#/ || i in presentation_line_node || i in presentation_deleted_line) return 0
         }
-        indent = indentation(raw_input_line[start], start)
+        indent = presentation_spaces(raw_input_line[start])
         for (i = start; i <= end; i++) presentation_deleted_line[i] = 1
         if (value != "") presentation_queue_comment_before(start, value, indent)
         return 1
@@ -183,7 +246,7 @@ function presentation_track_comment(node, property, as_key, value,    source, st
 
     line = (as_key && (source in node_key_line) && node_key_line[source]) ? node_key_line[source] : ((source in node_line) ? node_line[source] : 0)
     if (line < 1) return 0
-    indent = indentation(raw_input_line[line], line)
+    indent = presentation_spaces(raw_input_line[line])
     if (as_key && property == "head_comment") {
         presentation_queue_comment_before(line, value, indent)
         return 1
@@ -246,7 +309,7 @@ function presentation_track_collection_reorder(target, source, kind,    parent, 
         return 0
     }
     raw = raw_input_line[header]
-    text = substr(raw, indentation(raw, header) + 1)
+    text = substr(raw, presentation_spaces(raw) + 1)
     if (!find_mapping_separator(text, 1) || presentation_has_flow_collection(text)) {
         return 0
     }
@@ -318,7 +381,7 @@ function presentation_track_sequence_append(target, source,    parent, header, f
         return 0
     }
     raw = raw_input_line[first]
-    indent = indentation(raw, first)
+    indent = presentation_spaces(raw)
     if (substr(trim(raw), 1, 1) != "-") {
         return 0
     }
@@ -355,7 +418,7 @@ function presentation_track_mapping_append(target, source,    first, after, raw,
     if (presentation_has_flow_collection(raw)) {
         return 0
     }
-    indent = indentation(raw, first)
+    indent = presentation_spaces(raw)
     after = presentation_span_end(target)
     for (i = mapping_count[target] + 1; i <= mapping_count[source]; i++) {
         item = ++presentation_insert_count[after]
@@ -414,7 +477,8 @@ function presentation_track_replace(target, source,    line, raw, resolved_sourc
         presentation_possible = 0
         return
     }
-    if ((line in presentation_line_node) && presentation_line_node[line] != target) {
+    if (((line in presentation_line_node) && presentation_line_node[line] != target) ||
+        presentation_explicit_entry(line) || presentation_continues(target)) {
         presentation_possible = 0
         return
     }
@@ -435,6 +499,10 @@ function presentation_track_insert(target,    parent, key, i, child, first_line,
         if (node_line[child] < 1) {
             continue
         }
+        if (presentation_explicit_entry(node_line[child])) {
+            presentation_possible = 0
+            return
+        }
         if (!first_line) {
             first_line = node_line[child]
         }
@@ -452,28 +520,38 @@ function presentation_track_insert(target,    parent, key, i, child, first_line,
         presentation_possible = 0
         return
     }
-    indent = indentation(raw, first_line)
+    indent = presentation_indent(mapping_child[parent, 1], first_line)
     i = ++presentation_insert_count[after]
     presentation_insert_node[after, i] = target
     presentation_insert_key[after, i] = key
     presentation_insert_indent[after, i] = indent
 }
 
-function presentation_span_end(target,    start, start_indent, line, raw, raw_indent, end, text, lookahead, following, following_indent, file, max_line) {
+function presentation_span_end(target,    is_item, keep_blank, keep_indent, start, start_indent, line, raw, raw_indent, end, text, lookahead, following, following_indent, file, max_line) {
     start = node_line[target]
-    start_indent = indentation(raw_input_line[start], start)
+    is_item = node_kind[node_parent_of(target)] == "sequence"
+    start_indent = presentation_indent(target, start)
     file = expression_input_file(target)
     max_line = (combined_files_mode && (file in input_file_end_line)) ? input_file_end_line[file] : NR
-    end = start
-    for (line = start + 1; line <= max_line; line++) {
+    # "|+" and ">+" own the blank lines after their text.
+    keep_blank = raw_input_line[start] ~ /[|>][1-9]?[+][1-9]?[[:space:]]*(#.*)?$/
+    keep_indent = start_indent
+    end = (start in source_multiline_flow_end) ? source_multiline_flow_end[start] : start
+    for (line = end + 1; line <= max_line; line++) {
         raw = raw_input_line[line]
         sub(/\r$/, "", raw)
         if (trim(raw) == "") {
+            if (keep_blank || length(raw) > start_indent + 1) end = line
             continue
         }
-        raw_indent = indentation(raw, line)
+        raw_indent = presentation_spaces(raw)
         text = trim(raw)
-        if (node_kind[target] == "sequence" && raw_indent == start_indent) {
+        if (keep_blank && raw_indent <= keep_indent) keep_blank = 0
+        if (!keep_blank && raw ~ /[|>][1-9]?[+][1-9]?[[:space:]]*(#.*)?$/) {
+            keep_blank = 1
+            keep_indent = raw_indent
+        }
+        if (!is_item && node_kind[target] == "sequence" && raw_indent == start_indent) {
             if (text == "-" || text ~ /^-[[:space:]]/) {
                 end = line
                 continue
@@ -485,7 +563,7 @@ function presentation_span_end(target,    start, start_indent, line, raw, raw_in
                 }
                 if (lookahead <= max_line) {
                     following = raw_input_line[lookahead]
-                    following_indent = indentation(following, lookahead)
+                    following_indent = presentation_spaces(following)
                     following = trim(following)
                     if (following_indent == start_indent && (following == "-" || following ~ /^-[[:space:]]/)) {
                         end = line
@@ -511,8 +589,10 @@ function presentation_track_delete(target, located, previous, shares_line,    pa
     if (!inplace_mode || !presentation_possible) {
         return
     }
+    # Deleting from inside a flow collection rewrites that collection. Deleting
+    # the outermost one removes its lines, like any other value.
     flow_owner = presentation_flow_owner(target)
-    if (flow_owner) {
+    if (flow_owner && flow_owner != target) {
         presentation_track_owned_span(flow_owner)
         return
     }
@@ -523,9 +603,9 @@ function presentation_track_delete(target, located, previous, shares_line,    pa
         return
     }
     raw = raw_input_line[line]
-    indent = indentation(raw, line)
+    indent = presentation_spaces(raw)
     text = substr(raw, indent + 1)
-    if (presentation_has_flow_collection(text)) {
+    if (!flow_owner && presentation_has_flow_collection(text)) {
         presentation_possible = 0
         return
     }
@@ -544,7 +624,7 @@ function presentation_track_delete(target, located, previous, shares_line,    pa
             }
         }
     }
-    if (shares_line) {
+    if (shares_line || presentation_indent(target, line) != indent || presentation_explicit_entry(line)) {
         presentation_possible = 0
         return
     }
@@ -559,7 +639,7 @@ function presentation_track_delete(target, located, previous, shares_line,    pa
 function emit_presented_line(line, node,    raw, indent, text, separator, rest, prefix, leading, comment_at, token, suffix, body, trailing, rendered, content_indent, end, span_text, source_line) {
     raw = raw_input_line[line]
     sub(/\r$/, "", raw)
-    indent = indentation(raw, line)
+    indent = presentation_indent(node, line)
     text = substr(raw, indent + 1)
     separator = find_top_level_colon(text, 1)
     if (separator) {
@@ -574,6 +654,7 @@ function emit_presented_line(line, node,    raw, indent, text, separator, rest, 
     }
     leading = rest
     sub(/[^ ].*$/, "", leading)
+    if (leading == "" && length(rest) < length(text)) leading = " "
     comment_at = presentation_comment_position(rest)
     if (comment_at) {
         token = trim(substr(rest, 1, comment_at - 1))
@@ -592,7 +673,7 @@ function emit_presented_line(line, node,    raw, indent, text, separator, rest, 
         suffix = node_line_comment[node] == "" ? "" : " # " node_line_comment[node]
     }
     end = presentation_line_end[line]
-    if (end > line && suffix == "") {
+    if (end > line && suffix == "" && token !~ /^([&!][^[:space:]]*[[:space:]]+)*[|>]/) {
         span_text = raw
         for (source_line = line + 1; source_line <= end; source_line++) {
             span_text = span_text "\n" raw_input_line[source_line]
@@ -611,7 +692,7 @@ function emit_presented_line(line, node,    raw, indent, text, separator, rest, 
         print prefix leading rendered suffix
         return
     }
-    if (node_kind[node] == "scalar" && (node_style_of(node) == "literal" || node_style_of(node) == "folded")) {
+    if (yaml_is_block(node)) {
         rendered = yaml_properties(node)
         if (rendered != "") {
             rendered = rendered " "
@@ -619,7 +700,7 @@ function emit_presented_line(line, node,    raw, indent, text, separator, rest, 
         print prefix leading rendered yaml_block_indicator(node) suffix
         content_indent = indent + yaml_indent
         if (end > line && trim(raw_input_line[line + 1]) != "") {
-            content_indent = indentation(raw_input_line[line + 1], line + 1)
+            content_indent = presentation_spaces(raw_input_line[line + 1])
         }
         emit_yaml_block_scalar(node, content_indent)
         return
@@ -644,7 +725,7 @@ function emit_presented_insert(key, node, indent,    inline, properties) {
 
 function emit_presented_sequence_insert(node, indent,    inline, properties) {
     printf "%s-", yaml_spaces(indent)
-    if (node_kind[node] == "scalar" && (node_style_of(node) == "literal" || node_style_of(node) == "folded")) {
+    if (yaml_is_block(node)) {
         properties = yaml_properties(node)
         printf " %s%s%s\n", (properties == "" ? "" : properties " "), yaml_block_indicator(node), yaml_line_comment(node)
         emit_yaml_block_scalar(node, indent + yaml_indent)
