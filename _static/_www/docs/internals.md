@@ -20,7 +20,7 @@ source-edit compiler or value / JSON / YAML / metadata / AST / events
 
 ## The shell layer
 
-The `/bin/sh` launcher handles arguments, input, output mode, and batch edits. It snapshots every source beside the original, evaluates those stable bytes, and prepares each transformed candidate once. `--check`, `--diff`, and `-i` inspect or commit that same plan. Net-zero candidates are removed before reporting or replacement.
+The `/bin/sh` launcher handles arguments, input, output mode, and batch edits. It snapshots every source beside the original, copying each directory's inputs together, evaluates those stable bytes, and prepares each transformed candidate once. `--check`, `--diff`, and `-i` inspect or commit that same plan. Net-zero candidates are removed before reporting or replacement.
 
 Live inputs are compared with their snapshots after evaluation and again before commit; each changed target is checked immediately before replacement. A mismatch aborts without overwriting the external change. The snapshots are also the rollback material, so a failed batch restores what the query actually read. Each sibling rename is atomic, but the complete multi-file sequence is not one globally atomic filesystem operation.
 
@@ -40,9 +40,9 @@ The build concatenates the ordered AWK modules into the released `ysh` file. The
 
 ## The parser and fast path
 
-Common block YAML lines — plain or simple double-quoted scalars, sequence entries, and mapping headers — run through an inline fast path in `src/awk/90-main.awk`. An explicit indentation stack tracks active container and list contexts in `O(1)` amortized steps rather than scanning open indentation levels. Plain mapping keys stay strings directly instead of allocating temporary key nodes.
+Block YAML lines that need no lookahead go through one fast path, `parse_common_line` in `src/awk/22-yaml-parser.awk`: mapping headers, sequence entries, block scalar bodies, and plain, quoted, or single-line flow values, with or without a trailing comment. It must build the same graph as `process_line`, which handles everything it declines. An explicit indentation stack tracks active container and list contexts in `O(1)` amortized steps rather than scanning open indentation levels. Plain mapping keys stay strings directly instead of allocating temporary key nodes.
 
-Any line carrying comments, anchors, tags, escapes, flow syntax, directives, explicit keys, or multiline state falls straight through to the general YAML grammar path in `src/awk/22-yaml-parser.awk`.
+Anchors, aliases, tags, directives, explicit keys, nested or multiline flow collections, and multiline scalars take the general path.
 
 ## The node graph
 

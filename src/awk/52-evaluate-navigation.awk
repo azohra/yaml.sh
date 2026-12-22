@@ -321,9 +321,7 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
                     targets[++target_count] = child
                 }
             }
-            for (j = target_count; j >= 1; j--) {
-                expression_apply_delete(targets[j])
-            }
+            expression_apply_deletes(targets, target_count)
             expression_stream_push(output, node)
         }
         return output
@@ -356,9 +354,9 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
     }
     if (kind == "del") {
         middle = expression_evaluate(expression_left[expression], input)
-        for (i = expression_stream_count[middle]; i >= 1; i--) {
-            expression_apply_delete(expression_stream_node[middle, i])
-        }
+        target_count = expression_stream_count[middle]
+        for (i = 1; i <= target_count; i++) targets[i] = expression_stream_node[middle, i]
+        expression_apply_deletes(targets, target_count)
         expression_stream_append(output, input)
         return output
     }
