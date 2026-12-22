@@ -212,7 +212,7 @@ function parse_simple_flow(value, source_line,    is_mapping, count, i, piece, s
         pieces[i] = piece
     }
     node = new_node(is_mapping ? "mapping" : "sequence", 0, "", "", "")
-    if (need_style) {
+    if (need_style || has_any_comment) {
         node_style[node] = "flow"
         has_any_style = 1
     }
