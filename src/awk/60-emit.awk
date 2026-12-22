@@ -331,7 +331,7 @@ function yaml_scalar_text(node,    value, properties, lowered, quote, style) {
         return properties value
     }
     style = node_style_of(node)
-    if (style == "single") {
+    if (style == "single" && !index(value, "\n")) {
         quote = SQ
         gsub(quote, quote quote, value)
         return properties quote value quote
@@ -342,13 +342,25 @@ function yaml_scalar_text(node,    value, properties, lowered, quote, style) {
     return properties json_quote(value)
 }
 
+# A block scalar cannot hold only blank text, and folding would change lines
+# that start with a space. Those values are quoted instead.
+function yaml_is_block(node,    style, value) {
+    if (!has_any_style || node_kind[node] != "scalar") return 0
+    style = node_style_of(node)
+    if (style != "literal" && style != "folded") return 0
+    value = node_value[node]
+    if (value ~ /^[[:space:]]*$/) return 0
+    return style == "literal" || value !~ /(^|\n)[[:space:]]/
+}
+
 function yaml_block_indicator(node,    value, trailing) {
     value = node_value[node]
     trailing = 0
     while (length(value) > trailing && substr(value, length(value) - trailing, 1) == "\n") {
         trailing++
     }
-    return (node_style_of(node) == "folded" ? ">" : "|") (trailing == 0 ? "-" : (trailing == 1 ? "" : "+"))
+    # Text that starts with spaces has to say where its indentation ends.
+    return (node_style_of(node) == "folded" ? ">" : "|") (value ~ /^\n*[ ]/ ? yaml_indent : "") (trailing == 0 ? "-" : (trailing == 1 ? "" : "+"))
 }
 
 function emit_yaml_block_scalar(node, indent,    value, folded, prefix, count, lines, i) {
@@ -385,6 +397,11 @@ function yaml_block_scalar_text(node, indent,    value, folded, prefix, count, l
     return result
 }
 
+function yaml_flow_entry(node,    properties) {
+    properties = node_kind[node] == "mapping" || node_kind[node] == "sequence" ? yaml_properties(node) : ""
+    return (properties == "" ? "" : properties " ") yaml_flow_node(node)
+}
+
 function yaml_flow_node(node,    result, i, key, has_merge) {
     if (node_kind[node] == "scalar" || node_kind[node] == "alias") {
         return yaml_scalar_text(node)
@@ -393,7 +410,7 @@ function yaml_flow_node(node,    result, i, key, has_merge) {
         result = "["
         for (i = 1; i <= sequence_count[node]; i++) {
             if (i > 1) result = result ", "
-            result = result yaml_flow_node(sequence_child[node, i])
+            result = result yaml_flow_entry(sequence_child[node, i])
         }
         return result "]"
     }
@@ -402,7 +419,7 @@ function yaml_flow_node(node,    result, i, key, has_merge) {
     for (i = 1; i <= mapping_count[node]; i++) {
         if (i > 1) result = result ", "
         key = mapping_key[node, i]
-        result = result (has_merge && ((node SUBSEP i) in mapping_merge) ? "<<" : yaml_key_text(key)) ": " yaml_flow_node(mapping_child[node, i])
+        result = result (has_merge && ((node SUBSEP i) in mapping_merge) ? "<<" : yaml_key_text(key)) ": " yaml_flow_entry(mapping_child[node, i])
     }
     return result "}"
 }
@@ -454,7 +471,7 @@ function yaml_collection_text(node, indent, step,    i, child, inline, propertie
             key = mapping_key[node, i]
             child = mapping_child[node, i]
             key = (has_merge && ((node SUBSEP i) in mapping_merge)) ? "<<" : yaml_key_text(key)
-            if (has_any_style && node_kind[child] == "scalar" && (node_style_of(child) == "literal" || node_style_of(child) == "folded")) {
+            if (yaml_is_block(child)) {
                 properties = yaml_properties(child)
                 body = yaml_block_scalar_text(child, indent + step)
                 chunks[++cc] = (i > 1 ? "\n" : "") prefix key ": " (properties == "" ? "" : properties " ") yaml_block_indicator(child) (body == "" ? "" : "\n" body)
@@ -472,7 +489,7 @@ function yaml_collection_text(node, indent, step,    i, child, inline, propertie
     }
     for (i = 1; i <= sequence_count[node]; i++) {
         child = sequence_child[node, i]
-        if (has_any_style && node_kind[child] == "scalar" && (node_style_of(child) == "literal" || node_style_of(child) == "folded")) {
+        if (yaml_is_block(child)) {
             properties = yaml_properties(child)
             body = yaml_block_scalar_text(child, indent + step)
             chunks[++cc] = (i > 1 ? "\n" : "") prefix "- " (properties == "" ? "" : properties " ") yaml_block_indicator(child) (body == "" ? "" : "\n" body)
@@ -491,7 +508,7 @@ function yaml_collection_text(node, indent, step,    i, child, inline, propertie
 
 function yaml_node_text(node, indent, step,    inline, properties, body) {
     if (step == "") step = yaml_indent
-    if (has_any_style && node_kind[node] == "scalar" && (node_style_of(node) == "literal" || node_style_of(node) == "folded")) {
+    if (yaml_is_block(node)) {
         properties = yaml_properties(node)
         body = yaml_block_scalar_text(node, indent + step)
         return (properties == "" ? "" : properties " ") yaml_block_indicator(node) (body == "" ? "" : "\n" body)
@@ -518,7 +535,7 @@ function emit_yaml_collection(node, indent,    i, child, inline, properties, key
             } else {
                 printf "%s%s:", prefix, yaml_key_text(key)
             }
-            if (has_any_style && node_kind[child] == "scalar" && (node_style_of(child) == "literal" || node_style_of(child) == "folded")) {
+            if (yaml_is_block(child)) {
                 properties = yaml_properties(child)
                 printf " %s%s%s\n", (properties == "" ? "" : properties " "), yaml_block_indicator(child), yaml_mapping_line_comment(child)
                 emit_yaml_block_scalar(child, indent + yaml_indent)
@@ -548,7 +565,7 @@ function emit_yaml_collection(node, indent,    i, child, inline, properties, key
         child = sequence_child[node, i]
         if (child in node_head_comment) emit_yaml_comment(node_head_comment[child], indent)
         printf "%s-", prefix
-        if (has_any_style && node_kind[child] == "scalar" && (node_style_of(child) == "literal" || node_style_of(child) == "folded")) {
+        if (yaml_is_block(child)) {
             properties = yaml_properties(child)
             printf " %s%s%s\n", (properties == "" ? "" : properties " "), yaml_block_indicator(child), yaml_line_comment(child)
             emit_yaml_block_scalar(child, indent + yaml_indent)
@@ -572,7 +589,7 @@ function emit_yaml_collection(node, indent,    i, child, inline, properties, key
 
 function emit_yaml(node,    inline, properties) {
     if (node in node_head_comment) emit_yaml_comment(node_head_comment[node], 0)
-    if (has_any_style && node_kind[node] == "scalar" && (node_style_of(node) == "literal" || node_style_of(node) == "folded")) {
+    if (yaml_is_block(node)) {
         properties = yaml_properties(node)
         print (properties == "" ? "" : properties " ") yaml_block_indicator(node) yaml_line_comment(node)
         emit_yaml_block_scalar(node, yaml_indent)
