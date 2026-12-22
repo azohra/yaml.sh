@@ -131,6 +131,82 @@ function expression_apply_delete(target,    input_target, mutation_path) {
     }
 }
 
+# Deletes targets last to first. Removing entries one at a time searches and
+# shifts the container for each, so when every container's targets arrive in
+# document order they are marked first and each container is compacted once.
+function expression_apply_deletes(targets, target_count,    i, j, target, parent, parents, parent_count, limit, position, line_uses, line, previous, doomed, child, key, kept) {
+    if (target_count > 1 && !explain_mode) {
+        for (i = target_count; i >= 1; i--) {
+            target = targets[i]
+            parent = (target in node_parent) ? node_parent[target] : 0
+            if (!parent || (parent in mapping_has_merge) ||
+                ((target in expression_missing_parent) && !expression_placeholder_attached[target])) break
+            if (!(parent in limit)) {
+                parents[++parent_count] = parent
+                limit[parent] = (node_kind[parent] == "mapping" ? mapping_count[parent] : sequence_count[parent]) + 1
+                for (j = 1; j < limit[parent]; j++) {
+                    child = node_kind[parent] == "mapping" ? mapping_child[parent, j] : sequence_child[parent, j]
+                    position[parent, child] = j
+                    if (inplace_mode && (child in node_line)) line_uses[parent, node_line[child]]++
+                }
+            }
+            if (!((parent SUBSEP target) in position) || position[parent, target] >= limit[parent]) break
+            limit[parent] = position[parent, target]
+        }
+    } else {
+        i = target_count
+    }
+    if (i > 0) {
+        for (i = target_count; i >= 1; i--) expression_apply_delete(targets[i])
+        return
+    }
+
+    for (i = target_count; i >= 1; i--) {
+        target = targets[i]
+        parent = node_parent[target]
+        if (inplace_mode) {
+            j = position[parent, target] - 1
+            previous = j < 1 ? 0 : (node_kind[parent] == "mapping" ? mapping_child[parent, j] : sequence_child[parent, j])
+            line = (target in node_line) ? node_line[target] : 0
+            presentation_track_delete(target, 1, previous, line && line_uses[parent, line] > 1)
+            if (line) line_uses[parent, line]--
+        }
+        doomed[target] = 1
+        expression_mark_changed(target)
+    }
+    for (i = 1; i <= parent_count; i++) {
+        parent = parents[i]
+        kept = 0
+        if (node_kind[parent] == "mapping") {
+            for (j = 1; j <= mapping_count[parent]; j++) {
+                child = mapping_child[parent, j]
+                key = mapping_key[parent, j]
+                if (child in doomed) {
+                    delete mapping_direct[parent SUBSEP key]
+                } else if (++kept != j) {
+                    mapping_key[parent, kept] = key
+                    mapping_child[parent, kept] = child
+                }
+            }
+            for (j = kept + 1; j <= mapping_count[parent]; j++) {
+                delete mapping_key[parent, j]
+                delete mapping_child[parent, j]
+            }
+            mapping_count[parent] = kept
+        } else {
+            for (j = 1; j <= sequence_count[parent]; j++) {
+                child = sequence_child[parent, j]
+                if (!(child in doomed) && ++kept != j) {
+                    sequence_child[parent, kept] = child
+                    node_parent_edge[child] = "index " (kept - 1)
+                }
+            }
+            for (j = kept + 1; j <= sequence_count[parent]; j++) delete sequence_child[parent, j]
+            sequence_count[parent] = kept
+        }
+    }
+}
+
 function expression_envsubst(value, options,    result, i, char, closing, name, start, body, suffix, replacement, is_set) {
     result = ""
     i = 1

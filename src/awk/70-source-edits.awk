@@ -505,7 +505,9 @@ function presentation_span_end(target,    start, start_indent, line, raw, raw_in
     return end
 }
 
-function presentation_track_delete(target,    parent, line, end, raw, indent, text, i, sibling, flow_owner, lower, previous) {
+# Batched deletes pass the previous sibling and whether another sibling shares
+# the target's line; otherwise both are found by scanning the container.
+function presentation_track_delete(target, located, previous, shares_line,    parent, line, end, raw, indent, text, i, count, sibling, flow_owner, lower) {
     if (!inplace_mode || !presentation_possible) {
         return
     }
@@ -527,36 +529,26 @@ function presentation_track_delete(target,    parent, line, end, raw, indent, te
         presentation_possible = 0
         return
     }
-    if (node_kind[parent] == "mapping") {
-        lower = node_line[parent] + 1
-        for (i = 1; i <= mapping_count[parent]; i++) {
-            sibling = mapping_child[parent, i]
-            if (sibling != target && node_line[sibling] == line) {
-                presentation_possible = 0
-                return
-            }
-            if (sibling == target && i > 1) {
-                previous = mapping_child[parent, i - 1]
-                lower = presentation_span_end(previous) + 1
-            }
-        }
-    } else if (node_kind[parent] == "sequence") {
-        lower = node_line[parent] + 1
-        for (i = 1; i <= sequence_count[parent]; i++) {
-            sibling = sequence_child[parent, i]
-            if (sibling != target && node_line[sibling] == line) {
-                presentation_possible = 0
-                return
-            }
-            if (sibling == target && i > 1) {
-                previous = sequence_child[parent, i - 1]
-                lower = presentation_span_end(previous) + 1
-            }
-        }
-    } else {
+    if (node_kind[parent] != "mapping" && node_kind[parent] != "sequence") {
         presentation_possible = 0
         return
     }
+    if (!located) {
+        count = node_kind[parent] == "mapping" ? mapping_count[parent] : sequence_count[parent]
+        for (i = 1; i <= count; i++) {
+            sibling = node_kind[parent] == "mapping" ? mapping_child[parent, i] : sequence_child[parent, i]
+            if (sibling == target) {
+                if (i > 1) previous = node_kind[parent] == "mapping" ? mapping_child[parent, i - 1] : sequence_child[parent, i - 1]
+            } else if (node_line[sibling] == line) {
+                shares_line = 1
+            }
+        }
+    }
+    if (shares_line) {
+        presentation_possible = 0
+        return
+    }
+    lower = (previous ? presentation_span_end(previous) : node_line[parent]) + 1
     end = presentation_span_end(target)
     line = presentation_attached_start(target, lower)
     for (i = line; i <= end; i++) {

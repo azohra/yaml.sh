@@ -294,17 +294,48 @@ ysh_run_files() {
 }
 
 ysh_cleanup_transaction() {
-    if [ "$YSH_CHECK" -eq 0 ] && [ "$YSH_DIFF" -eq 0 ]; then
-        for YSH_CLEANUP_LIST in "$YSH_TRANSACTION_NEW_LIST" "$YSH_TRANSACTION_SNAPSHOT_LIST"; do
-            if [ -n "$YSH_CLEANUP_LIST" ] && [ -f "$YSH_CLEANUP_LIST" ]; then
-                while IFS= read -r YSH_CLEANUP_FILE; do
-                    [ -z "$YSH_CLEANUP_FILE" ] || rm -f "$YSH_CLEANUP_FILE"
-                done < "$YSH_CLEANUP_LIST"
-            fi
-        done
+    set --
+    if [ -n "$YSH_TRANSACTION_STAGE_LIST" ] && [ -f "$YSH_TRANSACTION_STAGE_LIST" ]; then
+        while IFS= read -r YSH_CLEANUP_DIR; do
+            [ -z "$YSH_CLEANUP_DIR" ] || set -- "$@" "$YSH_CLEANUP_DIR"
+        done < "$YSH_TRANSACTION_STAGE_LIST"
     fi
     if [ -n "$YSH_TRANSACTION_DIR" ] && [ -d "$YSH_TRANSACTION_DIR" ]; then
-        rm -rf "$YSH_TRANSACTION_DIR"
+        set -- "$@" "$YSH_TRANSACTION_DIR"
+    fi
+    [ "$#" -eq 0 ] || rm -rf "$@"
+}
+
+ysh_create_stage() {
+    YSH_STAGE=$(umask 077 && mktemp -d "$1.XXXXXX") 2>/dev/null || return 1
+    printf '%s\n' "$YSH_STAGE" >> "$YSH_TRANSACTION_STAGE_LIST"
+}
+
+# Opens the directories that hold one input directory's snapshots and
+# candidates. For -i they sit beside the inputs, so commit and rollback are
+# same-filesystem renames.
+ysh_open_input_stage() {
+    YSH_STAGE_OLD=
+    YSH_STAGE_NEW=
+    if [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ]; then
+        ysh_create_stage "$YSH_TRANSACTION_DIR/old" || return 1
+        YSH_STAGE_OLD=$YSH_STAGE
+        return 0
+    fi
+    ysh_create_stage "$1/.ysh-old" || return 1
+    YSH_STAGE_OLD=$YSH_STAGE
+    ysh_create_stage "$1/.ysh-new" || return 1
+    YSH_STAGE_NEW=$YSH_STAGE
+}
+
+# Copies every input of one directory with one cp per stage. Candidates start as
+# metadata-preserving copies whose contents evaluation then replaces.
+ysh_snapshot_inputs() {
+    [ "$#" -gt 0 ] || return 0
+    if [ -z "$YSH_STAGE_NEW" ]; then
+        cp "$@" "$YSH_STAGE_OLD/"
+    else
+        cp -p "$@" "$YSH_STAGE_OLD/" && cp -p "$@" "$YSH_STAGE_NEW/"
     fi
 }
 
@@ -347,13 +378,15 @@ ysh_emit_transaction_errors() {
 
 ysh_split_transaction_output() {
     if ! YSH_SPLIT_CHANGE_LIST=$YSH_TRANSACTION_CHANGE_LIST \
-        YSH_SPLIT_CAND_PREFIX="$YSH_TRANSACTION_DIR/cand." \
+        YSH_SPLIT_INPUT_LIST=$YSH_TRANSACTION_INPUT_LIST \
+        YSH_SPLIT_NEW_LIST=$YSH_TRANSACTION_NEW_LIST \
         LC_ALL=C awk -v expected="$YSH_TRANSACTION_FILE_COUNT" -f - "$YSH_TRANSACTION_OUTPUT" <<'YSH_SPLIT_AWK_EOF'
 BEGIN {
     prefix = sprintf("%cYSHFILE ", 30)
     prefix_len = length(prefix)
     change_list = ENVIRON["YSH_SPLIT_CHANGE_LIST"]
-    cand_prefix = ENVIRON["YSH_SPLIT_CAND_PREFIX"]
+    input_list = ENVIRON["YSH_SPLIT_INPUT_LIST"]
+    new_list = ENVIRON["YSH_SPLIT_NEW_LIST"]
     frame_count = 0
     frame_seen = 0
     frame_write = 0
@@ -385,8 +418,16 @@ BEGIN {
         frame_seen = 1
         frame_write = chg_str + 0
         print chg_str > change_list
+        if ((getline input_name < input_list) <= 0 || (getline candidate < new_list) <= 0) {
+            err = "transaction input list is incomplete"
+            exit 1
+        }
         if (frame_write) {
-            target = cand_prefix frame_count
+            if (candidate == "") {
+                err = "could not stage candidate for: " input_name
+                exit 1
+            }
+            target = candidate
             printf "" > target
         }
         frame_count++
@@ -418,54 +459,10 @@ YSH_SPLIT_AWK_EOF
     then
         return 1
     fi
-
-    YSH_FRAME_INDEX=0
-    {
-        while IFS= read -r YSH_FRAME_INPUT && IFS= read -r YSH_FRAME_SNAPSHOT <&4 && IFS= read -r YSH_FRAME_CHANGED <&5; do
-            if [ "$YSH_FRAME_CHANGED" -eq 1 ]; then
-                if [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ]; then
-                    printf '%s\n' "$YSH_TRANSACTION_DIR/cand.$YSH_FRAME_INDEX"
-                else
-                    case "$YSH_FRAME_INPUT" in
-                    */*)
-                        YSH_FRAME_DIR=${YSH_FRAME_INPUT%/*}
-                        YSH_FRAME_NAME=${YSH_FRAME_INPUT##*/}
-                        ;;
-                    *)
-                        YSH_FRAME_DIR=.
-                        YSH_FRAME_NAME=$YSH_FRAME_INPUT
-                        ;;
-                    esac
-                    if ! YSH_FRAME_TARGET=$(umask 077 && mktemp "${YSH_FRAME_DIR}/.${YSH_FRAME_NAME}.ysh-new.XXXXXX") 2>/dev/null; then
-                        ysh_error "could not create candidate beside: $YSH_FRAME_INPUT"
-                        return 1
-                    fi
-                    printf '%s\n' "$YSH_FRAME_TARGET"
-                    if ! cp -p "$YSH_FRAME_SNAPSHOT" "$YSH_FRAME_TARGET"; then
-                        ysh_error "could not preserve input metadata: $YSH_FRAME_INPUT"
-                        return 1
-                    fi
-                    if ! cp "$YSH_TRANSACTION_DIR/cand.$YSH_FRAME_INDEX" "$YSH_FRAME_TARGET"; then
-                        ysh_error "could not stage candidate for: $YSH_FRAME_INPUT"
-                        return 1
-                    fi
-                fi
-            else
-                printf '\n'
-            fi
-            YSH_FRAME_INDEX=$((YSH_FRAME_INDEX + 1))
-        done
-    } < "$YSH_TRANSACTION_INPUT_LIST" 4< "$YSH_TRANSACTION_SNAPSHOT_LIST" 5< "$YSH_TRANSACTION_CHANGE_LIST" > "$YSH_TRANSACTION_NEW_LIST"
 }
 
 ysh_validate_transaction_inputs() {
-    YSH_VALIDATE_INPUT_COUNT=$(wc -l < "$YSH_TRANSACTION_INPUT_LIST")
-    YSH_VALIDATE_SNAPSHOT_COUNT=$(wc -l < "$YSH_TRANSACTION_SNAPSHOT_LIST")
-    if [ "$YSH_VALIDATE_INPUT_COUNT" -ne "$YSH_TRANSACTION_FILE_COUNT" ] ||
-        [ "$YSH_VALIDATE_SNAPSHOT_COUNT" -ne "$YSH_TRANSACTION_FILE_COUNT" ]; then
-        ysh_error "transaction snapshot set is incomplete"
-        return 1
-    fi
+    YSH_VALIDATE_COUNT=0
     while IFS= read -r YSH_VALIDATE_INPUT && IFS= read -r YSH_VALIDATE_SNAPSHOT <&4; do
         if [ -L "$YSH_VALIDATE_INPUT" ]; then
             ysh_error "transaction target became a symbolic link: $YSH_VALIDATE_INPUT"
@@ -479,7 +476,12 @@ ysh_validate_transaction_inputs() {
             ysh_error "transaction input changed during evaluation: $YSH_VALIDATE_INPUT"
             return 1
         fi
+        YSH_VALIDATE_COUNT=$((YSH_VALIDATE_COUNT + 1))
     done < "$YSH_TRANSACTION_INPUT_LIST" 4< "$YSH_TRANSACTION_SNAPSHOT_LIST"
+    if [ "$YSH_VALIDATE_COUNT" -ne "$YSH_TRANSACTION_FILE_COUNT" ]; then
+        ysh_error "transaction snapshot set is incomplete"
+        return 1
+    fi
 }
 
 ysh_rollback_transaction() {
@@ -507,7 +509,7 @@ ysh_reset_transaction_vars() {
     YSH_TRANSACTION_INPUT_LIST=
     YSH_TRANSACTION_NEW_LIST=
     YSH_TRANSACTION_SNAPSHOT_LIST=
-    YSH_TRANSACTION_IDENTITY_LIST=
+    YSH_TRANSACTION_STAGE_LIST=
     YSH_TRANSACTION_REPORT=
     YSH_TRANSACTION_CALL_LOG=
     YSH_TRANSACTION_OUTPUT=
@@ -613,7 +615,7 @@ ysh_run_edit_transaction() {
     YSH_TRANSACTION_INPUT_LIST=$YSH_TRANSACTION_DIR/inputs
     YSH_TRANSACTION_NEW_LIST=$YSH_TRANSACTION_DIR/new
     YSH_TRANSACTION_SNAPSHOT_LIST=$YSH_TRANSACTION_DIR/snapshots
-    YSH_TRANSACTION_IDENTITY_LIST=$YSH_TRANSACTION_DIR/identities
+    YSH_TRANSACTION_STAGE_LIST=$YSH_TRANSACTION_DIR/stages
     YSH_TRANSACTION_REPORT=$YSH_TRANSACTION_DIR/report
     YSH_TRANSACTION_CALL_LOG=$YSH_TRANSACTION_DIR/call_log
     YSH_TRANSACTION_OUTPUT=$YSH_TRANSACTION_DIR/output
@@ -624,7 +626,7 @@ ysh_run_edit_transaction() {
     : > "$YSH_TRANSACTION_INPUT_LIST"
     : > "$YSH_TRANSACTION_NEW_LIST"
     : > "$YSH_TRANSACTION_SNAPSHOT_LIST"
-    : > "$YSH_TRANSACTION_IDENTITY_LIST"
+    : > "$YSH_TRANSACTION_STAGE_LIST"
     : > "$YSH_TRANSACTION_REPORT"
     : > "$YSH_TRANSACTION_CALL_LOG"
     : > "$YSH_TRANSACTION_OUTPUT"
@@ -645,8 +647,14 @@ ysh_run_edit_transaction() {
 
     YSH_TRANSACTION_FILE_COUNT=0
     YSH_NORMALIZED_INPUT_FILES=
+    YSH_TRANSACTION_IDENTITIES='
+'
+    YSH_TRANSACTION_STAGED_DIR=
     YSH_OUTPUT_MODE=yaml
+    # The loop walks the original arguments; "$@" collects the current
+    # directory's inputs until they are copied together.
     for YSH_TRANSACTION_INPUT do
+        [ "$YSH_TRANSACTION_FILE_COUNT" -gt 0 ] || set --
         if [ "$YSH_TRANSACTION_INPUT" = "-" ]; then
             ysh_error "$(ysh_edit_mode_flag) requires real input files"
             ysh_abort_transaction 2
@@ -683,38 +691,43 @@ ysh_run_edit_transaction() {
         */*) ;;
         *) YSH_TRANSACTION_INPUT=./$YSH_TRANSACTION_INPUT ;;
         esac
-        while IFS= read -r YSH_TRANSACTION_EXISTING; do
-            if [ "$YSH_TRANSACTION_EXISTING" = "$YSH_TRANSACTION_IDENTITY" ]; then
-                ysh_error "$(ysh_edit_mode_flag) received the same input more than once: $YSH_TRANSACTION_INPUT"
-                ysh_abort_transaction 2
-                return $?
-            fi
-        done < "$YSH_TRANSACTION_IDENTITY_LIST"
-        printf '%s\n' "$YSH_TRANSACTION_IDENTITY" >> "$YSH_TRANSACTION_IDENTITY_LIST"
-        printf '%s\n' "$YSH_TRANSACTION_INPUT" >> "$YSH_TRANSACTION_INPUT_LIST"
-        if [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ]; then
-            YSH_TRANSACTION_SNAPSHOT="$YSH_TRANSACTION_DIR/snap.$YSH_TRANSACTION_FILE_COUNT"
-            printf '%s\n' "$YSH_TRANSACTION_SNAPSHOT" >> "$YSH_TRANSACTION_SNAPSHOT_LIST"
-            if ! cp "$YSH_TRANSACTION_INPUT" "$YSH_TRANSACTION_SNAPSHOT"; then
-                ysh_error "could not snapshot input file: $YSH_TRANSACTION_INPUT"
+        case "$YSH_TRANSACTION_IDENTITIES" in
+        *"
+$YSH_TRANSACTION_IDENTITY
+"*)
+            ysh_error "$(ysh_edit_mode_flag) received the same input more than once: $YSH_TRANSACTION_INPUT"
+            ysh_abort_transaction 2
+            return $?
+            ;;
+        esac
+        YSH_TRANSACTION_IDENTITIES="$YSH_TRANSACTION_IDENTITIES$YSH_TRANSACTION_IDENTITY
+"
+        if [ "$YSH_TRANSACTION_INPUT_DIR" != "$YSH_TRANSACTION_STAGED_DIR" ]; then
+            if ! ysh_snapshot_inputs "$@"; then
+                ysh_error "could not snapshot input files in: $YSH_TRANSACTION_STAGED_DIR"
                 ysh_abort_transaction 1
                 return $?
             fi
-        else
-            YSH_SNAPSHOT_DIR=${YSH_TRANSACTION_INPUT%/*}
-            YSH_SNAPSHOT_NAME=${YSH_TRANSACTION_INPUT##*/}
-            if ! YSH_TRANSACTION_SNAPSHOT=$(umask 077 && mktemp "${YSH_SNAPSHOT_DIR}/.${YSH_SNAPSHOT_NAME}.ysh-snapshot.XXXXXX") 2>/dev/null; then
+            set --
+            YSH_TRANSACTION_STAGED_DIR=$YSH_TRANSACTION_INPUT_DIR
+            if ! ysh_open_input_stage "$YSH_TRANSACTION_INPUT_DIR"; then
                 ysh_error "could not create source snapshot beside: $YSH_TRANSACTION_INPUT"
                 ysh_abort_transaction 1
                 return $?
             fi
-            printf '%s\n' "$YSH_TRANSACTION_SNAPSHOT" >> "$YSH_TRANSACTION_SNAPSHOT_LIST"
-            if ! cp -p "$YSH_TRANSACTION_INPUT" "$YSH_TRANSACTION_SNAPSHOT"; then
-                ysh_error "could not snapshot input file: $YSH_TRANSACTION_INPUT"
-                ysh_abort_transaction 1
-                return $?
-            fi
         fi
+        set -- "$@" "$YSH_TRANSACTION_INPUT"
+        YSH_TRANSACTION_SNAPSHOT=$YSH_STAGE_OLD/$YSH_TRANSACTION_NAME
+        if [ -z "$YSH_STAGE_NEW" ]; then
+            YSH_TRANSACTION_NEW=$YSH_TRANSACTION_DIR/candidate.$YSH_TRANSACTION_FILE_COUNT
+        elif [ -w "$YSH_TRANSACTION_INPUT" ]; then
+            YSH_TRANSACTION_NEW=$YSH_STAGE_NEW/$YSH_TRANSACTION_NAME
+        else
+            YSH_TRANSACTION_NEW=
+        fi
+        printf '%s\n' "$YSH_TRANSACTION_INPUT" >> "$YSH_TRANSACTION_INPUT_LIST"
+        printf '%s\n' "$YSH_TRANSACTION_SNAPSHOT" >> "$YSH_TRANSACTION_SNAPSHOT_LIST"
+        printf '%s\n' "$YSH_TRANSACTION_NEW" >> "$YSH_TRANSACTION_NEW_LIST"
         if [ -z "$YSH_NORMALIZED_INPUT_FILES" ]; then
             YSH_NORMALIZED_INPUT_FILES=$YSH_TRANSACTION_SNAPSHOT
         else
@@ -724,8 +737,8 @@ ${YSH_TRANSACTION_SNAPSHOT}"
         YSH_TRANSACTION_FILE_COUNT=$((YSH_TRANSACTION_FILE_COUNT + 1))
     done
 
-    if ! ysh_validate_transaction_inputs; then
-        ysh_error "transaction aborted before evaluation"
+    if ! ysh_snapshot_inputs "$@"; then
+        ysh_error "could not snapshot input files in: $YSH_TRANSACTION_STAGED_DIR"
         ysh_abort_transaction 1
         return $?
     fi

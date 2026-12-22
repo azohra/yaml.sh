@@ -586,17 +586,65 @@ testInplaceFailureIsAtomic() {
     cmp -s "$backup_file" "$inplace_file"
     assertEquals 0 $?
 
-    inplace_new_glob="$(dirname "$inplace_file")/.$(basename "$inplace_file").ysh-new."
-    inplace_snapshot_glob="$(dirname "$inplace_file")/.$(basename "$inplace_file").ysh-snapshot."
-    set -- "$inplace_new_glob"*
-    # Self-checking: either the glob matched nothing (so $1 is still the
-    # literal pattern) or whatever it matched no longer exists.
-    assertTrue "candidate temporary file must be removed" \
-        "[ '$1' = '${inplace_new_glob}*' ] || [ ! -e '$1' ]"
-    set -- "$inplace_snapshot_glob"*
-    assertTrue "snapshot temporary file must be removed" \
-        "[ '$1' = '${inplace_snapshot_glob}*' ] || [ ! -e '$1' ]"
+    assertNoStagingLeft "$(dirname "$inplace_file")"
     rm -f "$link_file" "$backup_file" "$inplace_file"
+}
+
+assertNoStagingLeft() {
+    assertEquals "edit staging directories must be removed" "" "$(find "$1" -name '.ysh-*')"
+}
+
+testInplaceTransactionAcrossDirectories() {
+    tree=$SHUNIT_TMPDIR/inplace-tree
+    mkdir -p "$tree/a" "$tree/b c"
+    # The same basename in several directories, a dotfile, and interleaved
+    # directory order must each keep their own snapshot and candidate.
+    for tree_file in a/app.yml "b c/app.yml" a/.hidden.yml "b c/-dash.yml"; do
+        printf 'path: %s # keep\nport: 1\n' "$tree_file" > "$tree/$tree_file"
+    done
+    chmod 640 "$tree/a/.hidden.yml"
+
+    ./ysh -i '.port = 2' "$tree/a/app.yml" "$tree/b c/app.yml" "$tree/a/.hidden.yml" "$tree/b c/-dash.yml"
+    assertEquals 0 $?
+    for tree_file in a/app.yml "b c/app.yml" a/.hidden.yml "b c/-dash.yml"; do
+        assertEquals "path: $tree_file # keep
+port: 2" "$(cat "$tree/$tree_file")"
+    done
+    assertEquals "$tree/a/.hidden.yml" "$(find "$tree/a/.hidden.yml" -perm 640)"
+    assertNoStagingLeft "$tree"
+
+    if [ "$(id -u)" -ne 0 ]; then
+        chmod 440 "$tree/a/.hidden.yml"
+        assertYshFails 1 'could not stage candidate' -i '.port = 3' "$tree/a/app.yml" "$tree/a/.hidden.yml"
+        assertContains "$(cat "$tree/a/app.yml")" 'port: 2'
+        assertNoStagingLeft "$tree"
+    fi
+    rm -rf "$tree"
+}
+
+testDeleteManyEntriesInOneQuery() {
+    delete_file=$SHUNIT_TMPDIR/delete-many.yml
+    printf '%s\n' 'items:' '  - 1 # one' '  # about two' '  - 2' '  - 3' '  - 4' 'map:' '  a: 1' '  b: 2' '  c: 3' > "$delete_file"
+    assertEquals '{"items":[1,3],"map":{"b":2}}' "$(./ysh --json 'del(.items[1], .items[3], .map.a, .map.c)' "$delete_file")"
+    assertEquals '{"items":[2,4],"map":{"a":1,"b":2,"c":3}}' "$(./ysh --json 'del(.items[2], .items[0])' "$delete_file")"
+    ./ysh -i --preserve-only 'del(.items[1], .items[3], .map.a)' "$delete_file"
+    assertEquals 0 $?
+    assertEquals 'items:
+  - 1 # one
+  - 3
+map:
+  b: 2
+  c: 3' "$(cat "$delete_file")"
+    rm -f "$delete_file"
+}
+
+testCommonLinesMatchFullParser() {
+    assertEquals '[[null],-1,[1]]' "$(printf '%s\n' '- -' '- -1' '- - 1' | ./ysh --json .)"
+    assertEquals '{"a":"x y","b":"it'"'"'s","u":"http://h:80/p#f","v":"${X}/${{ a == '"'"'b'"'"' }}","l":["a, b","c"],"m":{"k":1},"app.io/n":"q","q r":[]}' \
+        "$(printf '%s\n' 'a: x # c' '  y' "b: it's" 'u: http://h:80/p#f' "v: \${X}/\${{ a == 'b' }}" 'l: ["a, b", c]' 'm: {k: 1}' "app.io/n: 'q' # d" '"q r": []' | ./ysh --json .)"
+    assertEquals 'line one
+  two
+three' "$(printf '%s\n' '- k: |-' '    line one' '      two' '    three' '- z' | ./ysh '.[0].k')"
 }
 
 testInplaceTransactionAcrossFiles() {
@@ -635,14 +683,7 @@ testInplaceTransactionAcrossFiles() {
     assertEquals 2 $?
     assertEquals 'name: unchanged' "$(cat "$first_file")"
 
-    tx_new_glob="$(dirname "$first_file")/.$(basename "$first_file").ysh-new."
-    tx_snapshot_glob="$(dirname "$first_file")/.$(basename "$first_file").ysh-snapshot."
-    set -- "$tx_new_glob"*
-    assertTrue "transaction candidate files must be removed" \
-        "[ '$1' = '${tx_new_glob}*' ] || [ ! -e '$1' ]"
-    set -- "$tx_snapshot_glob"*
-    assertTrue "transaction snapshot files must be removed" \
-        "[ '$1' = '${tx_snapshot_glob}*' ] || [ ! -e '$1' ]"
+    assertNoStagingLeft "$(dirname "$first_file")"
     rm -f "$explain_file" "$invalid_file" "$spaced_file" "$second_file" "$first_file"
 }
 
@@ -909,9 +950,7 @@ testInplaceTransactionRefusesEvaluationDrift() {
     assertContains "$(cat "$report_file")" 'input changed during evaluation'
     assertContains "$(cat "$report_file")" 'no files written'
 
-    set -- "$(dirname "$target_file")/.$(basename "$target_file").ysh-new."* "$(dirname "$target_file")/.$(basename "$target_file").ysh-snapshot."*
-    assertFalse "transaction files must be removed" "[ -e \"$1\" ]"
-    assertFalse "transaction files must be removed" "[ -e \"$2\" ]"
+    assertNoStagingLeft "$(dirname "$target_file")"
     rm -f "$report_file" "$target_file"
 }
 

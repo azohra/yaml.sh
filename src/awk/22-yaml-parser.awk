@@ -323,7 +323,6 @@ function clear_structure(    i) {
     list_sp = 0
     plain_node = 0
     plain_is_root = 0
-    last_fast_map = 0
     if (explicit_key_count > 0) {
         for (i = 0; i <= max_explicit_indent; i++) {
             if (i in explicit_key_valid) {
@@ -836,7 +835,11 @@ function append_plain_scalar(node, text, source_line,    cleaned, separator) {
     }
     separator = source_line > plain_last_line + 1 ? "\n" : " "
     node_value[node] = node_value[node] separator scalar_value(cleaned)
-    node_type[node] = scalar_type(node_value[node], node_tag_of(node), node_value[node])
+    # Rescanning the whole value per line would be quadratic, and no typed
+    # scalar other than an already classified one is this long.
+    if (length(node_value[node]) <= 256) {
+        node_type[node] = scalar_type(node_value[node], node_tag_of(node), node_value[node])
+    }
     plain_last_line = source_line
     if (strip_inline_comment(text) != trim(text)) {
         plain_node = 0
@@ -1158,6 +1161,234 @@ function process_line(raw, source_line,    indent, text, clean, key_text, separa
         plain_last_line = source_line
         plain_is_root = 1
     }
+}
+
+# Parses one self-contained block line: an optional "- ", an optional simple
+# key, and a value that needs no lookahead. Returns 0 without consuming the line
+# for anything else, which process_line then handles in full. Every shape
+# accepted here must build the same graph that process_line would.
+function parse_common_line(raw, source_line,    indent, text, comment_at, comment, dash, colon, key, value, first, plain, shape, entry_indent, parent, node, column, deep, seen_key, entry) {
+    if (!match(raw, /[^ ]/)) return 0
+    indent = RSTART - 1
+    if (block_active) {
+        if (block_content_indent <= 0 || indent < block_content_indent ||
+            substr(raw, RSTART, 1) == "\t" || index(raw, "\r")) return 0
+        append_block_line(substr(raw, block_content_indent + 1), indent > block_content_indent, 0)
+        return 1
+    }
+    if (multiline_scalar_active || multiline_flow_active || document_ended || explicit_key_count || plain_is_root ||
+        (plain_node && indent > plain_base_indent)) return 0
+
+    text = indent ? substr(raw, RSTART) : raw
+    if (index(text, "#")) {
+        if (text ~ /^#|["'[{]/) return 0
+        comment_at = index(text, " #")
+        if (comment_at) {
+            comment = trim(substr(text, comment_at + 2))
+            text = substr(text, 1, comment_at - 1)
+            sub(/ +$/, "", text)
+        }
+    }
+    entry_indent = indent
+    if (substr(text, 1, 2) == "- ") {
+        dash = 1
+        text = substr(text, 3)
+        entry_indent += 2
+    }
+    colon = index(text, ":")
+    if (!colon) {
+        if (!dash) return 0
+    } else if (text ~ /^[A-Za-z0-9_][A-Za-z0-9_.\/-]*:( |$)/) {
+        key = substr(text, 1, colon - 1)
+    } else if (match(text, /^("[^"\\]+"|'[^']+'):( |$)/)) {
+        colon = substr(text, RLENGTH, 1) == " " ? RLENGTH - 1 : RLENGTH
+        key = substr(text, 2, colon - 3)
+    } else if (dash) {
+        colon = 0
+    } else {
+        return 0
+    }
+    value = colon ? substr(text, colon + 2) : text
+
+    if (value == "") {
+        if (!colon || length(text) > colon) return 0
+        shape = "pending"
+    } else {
+        first = substr(value, 1, 1)
+        if (value ~ /^[A-Za-z0-9_\/.+~$(<=^;\200-\377-]([A-Za-z0-9_\/.+~=,()@$*:;&!?<>^|%#"'\\\200-\377 -]*[A-Za-z0-9_\/.+~=,()@$*;&!?<>^|%#"'\\\200-\377-])?$/) {
+            if (index(value, ": ") || (first == "-" && (value == "-" || substr(value, 2, 1) == " "))) return 0
+            plain = 1
+        } else if (first == "\"") {
+            if (value !~ /^"[^"]*"$/ || value ~ /\\"$/) return 0
+            shape = "double"
+        } else if (first == SQ) {
+            if (value !~ /^'[^']*'$/) return 0
+            shape = "single"
+        } else if (first == "[") {
+            if (value !~ /^\[([^][{}#"']|"[^][{}#"'\\]*"|'[^][{}#"']*')*\]$/) return 0
+            shape = "flow"
+        } else if (first == "{") {
+            if (!colon || value !~ /^\{([^][{}#"']|"[^][{}#"'\\]*"|'[^][{}#"']*')*\}$/) return 0
+            shape = "flow"
+        } else if (first == "|" || first == ">") {
+            if (!colon || value !~ /^[|>][-+]?$/) return 0
+            shape = "block"
+        } else {
+            # Braces are content here, but process_line balances them across
+            # lines, so only closed ${NAME} and ${{ expression }} forms are taken.
+            if (value !~ /^[A-Za-z0-9_\/.$(-][^][{}"'\t\r]*(\{(\{[^][{}"'\t\r]*('[^][{}"'\t\r]*'[^][{}"'\t\r]*)*\}|[^][{}"'\t\r]*)\}[^][{}"'\t\r]*)+$/ ||
+                value ~ /: |[: ]$|^- /) return 0
+            plain = 1
+        }
+    }
+
+    while (ctx_sp > 0 && ctx_indent[ctx_sp] > indent) {
+        if (ctx_node[ctx_sp] == plain_node) plain_node = 0
+        ctx_sp--
+    }
+    while (list_sp > 0 && list_indent[list_sp] > indent) list_sp--
+    if (dash) {
+        if (list_sp > 0 && list_indent[list_sp] == indent) parent = list_node_stk[list_sp]
+        else if (ctx_sp > 0) parent = ctx_node[ctx_sp]
+        else parent = (document_index in document_root) ? document_root[document_index] : ensure_root("sequence", source_line)
+    } else {
+        if (ctx_sp > 0 && ctx_indent[ctx_sp] < indent) parent = ctx_node[ctx_sp]
+        else if (ctx_sp > 1) parent = ctx_node[ctx_sp - 1]
+        else parent = (document_index in document_root) ? document_root[document_index] : ensure_root("mapping", source_line)
+    }
+    # Consecutive entries usually share a container that is already known to
+    # have this kind, indentation, and permitted depth.
+    if (dash && parent == common_sequence) {
+        if (common_sequence_indent != indent) return 0
+    } else if (dash || parent != common_mapping) {
+        if (node_kind[parent] == "pending") ensure_container(parent, dash ? "sequence" : "mapping", source_line)
+        else if (node_kind[parent] != (dash ? "sequence" : "mapping")) return 0
+        if (!(parent in container_entry_indent)) container_entry_indent[parent] = indent
+        else if (container_entry_indent[parent] != indent) return 0
+        deep = max_depth > 0 && node_depth[parent] >= max_depth
+        if (!deep && dash) {
+            common_sequence = parent
+            common_sequence_indent = indent
+        } else if (!deep) {
+            common_mapping = parent
+            common_mapping_indent = indent
+        }
+    } else if (common_mapping_indent != indent) {
+        return 0
+    }
+
+    if (comment_at) has_any_comment = 1
+    if (dash) {
+        if (list_sp == 0 || list_indent[list_sp] != indent) {
+            list_indent[++list_sp] = indent
+            list_node_stk[list_sp] = parent
+        }
+        if (colon) {
+            node = new_node("mapping", need_positions ? source_line : 0, "", "", "")
+            if (need_positions) {
+                node_indent[node] = indent
+                node_column[node] = entry_indent + 1
+            }
+            add_sequence(parent, node, source_line)
+            if (parser_pending_comment != "") parser_record_content(node, 0)
+            if (ctx_sp == 0 || ctx_indent[ctx_sp] != indent) ctx_indent[++ctx_sp] = indent
+            ctx_node[ctx_sp] = node
+            container_entry_indent[node] = entry_indent
+            parent = node
+            deep = max_depth > 0 && node_depth[parent] >= max_depth
+            if (!deep) {
+                common_mapping = parent
+                common_mapping_indent = entry_indent
+            }
+        }
+    }
+
+    if (need_positions || !plain) column = colon ? entry_indent + colon + (value == "" ? 1 : 2) : entry_indent + 1
+    if (!plain && shape == "flow") {
+        node = parse_value(value, source_line, entry_indent, 1, column)
+    } else if (!plain && shape == "pending") {
+        node = new_node("pending", need_positions ? source_line : 0, "", "", "")
+    } else {
+        # Scalars dominate real files, so they are created and attached here
+        # rather than through new_node, add_mapping, and add_sequence.
+        if (max_nodes > 0 && node_count >= max_nodes) fail("node limit exceeded (max " max_nodes ")")
+        node = ++node_count
+        node_kind[node] = "scalar"
+        if (need_positions) node_line[node] = source_line
+        if (document_index != file_document_offset) node_document[node] = document_index - file_document_offset
+        if (combined_files_mode) {
+            node_file_index[node] = current_input_file_index
+            node_filename[node] = current_input_filename
+        }
+        if (plain) {
+            node_value[node] = value
+            if (first >= "0" && first <= "9") node_type[node] = value ~ /^(0|[1-9][0-9]*)$/ ? "int" : scalar_type(value, "", value)
+            else if (value == "true" || value == "false") node_type[node] = "bool"
+            else if (index("+-.~", first) || (length(value) <= 5 && index("nNtTfF", first))) node_type[node] = scalar_type(value, "", value)
+            else node_type[node] = "string"
+        } else {
+            node_type[node] = "string"
+            if (shape == "block") start_block(node, value, entry_indent, source_line)
+            else node_value[node] = shape == "double" && index(value, "\\") ? scalar_value(value) : substr(value, 2, length(value) - 2)
+            if (need_style) {
+                node_style[node] = shape != "block" ? shape : (first == "|" ? "literal" : "folded")
+                has_any_style = 1
+            }
+        }
+    }
+    if (need_positions) node_column[node] = column
+    if (colon) {
+        if (need_positions || (!plain && shape == "pending")) node_indent[node] = entry_indent
+        if (need_positions) {
+            node_key_column[node] = entry_indent + 1
+            node_key_line[node] = source_line
+        }
+        seen_key = parent SUBSEP key
+        if (deep || (!plain && (shape == "flow" || shape == "pending")) || (seen_key in mapping_direct) ||
+            (has_any_merge && (parent in mapping_has_merge))) {
+            add_mapping(parent, key, node, source_line, 0)
+        } else {
+            entry = ++mapping_count[parent]
+            mapping_key[parent, entry] = key
+            mapping_child[parent, entry] = node
+            mapping_direct[seen_key] = node
+            if (need_scalar_parent) node_parent[node] = parent
+            if (need_parent_edge || has_any_comment) node_parent_edge[node] = "key " key
+        }
+        if (list_sp > 0 && list_indent[list_sp] == entry_indent) list_sp--
+    } else {
+        entry_indent = indent
+        if (need_positions) node_indent[node] = indent
+        if (deep || (!plain && shape == "flow")) {
+            add_sequence(parent, node, source_line)
+        } else {
+            entry = ++sequence_count[parent]
+            sequence_child[parent, entry] = node
+            if (need_scalar_parent) node_parent[node] = parent
+            if (need_parent_edge) node_parent_edge[node] = "index " (entry - 1)
+        }
+    }
+    if (parser_pending_comment != "") parser_record_content(node, colon ? 1 : 0)
+    parser_last_content_node = node
+    parser_last_content_is_key = colon ? 1 : 0
+    if (comment_at) {
+        if (shape == "pending") node_key_line_comment[node] = comment
+        else node_line_comment[node] = comment
+    }
+
+    plain_node = 0
+    if (plain || shape == "pending") {
+        if (ctx_sp == 0 || ctx_indent[ctx_sp] != entry_indent) ctx_indent[++ctx_sp] = entry_indent
+        ctx_node[ctx_sp] = node
+        if (plain && (colon || !comment_at)) {
+            plain_node = node
+            plain_base_indent = entry_indent
+            plain_last_line = source_line
+        }
+    } else if (ctx_sp > 0 && ctx_indent[ctx_sp] == entry_indent) {
+        ctx_sp--
+    }
+    return 1
 }
 
 function yaml_feed_line(raw, source_line, strict_indent,    prefix, trimmed, first, clean, joined, i) {
