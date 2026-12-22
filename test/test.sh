@@ -46,10 +46,13 @@ testStandardInputQuery() {
     assertEquals "value" "$(printf "%s\n" "key: value" | ./ysh ".key")"
 }
 
-testFileOnlyEmitsRootAsJson() {
+testFileOnlyEmitsRoot() {
     result=$(./ysh test/test.yml)
-    assertContains "$result" '"key_value":{"key":"value"}'
-    assertContains "$result" '"simple_list":{"list":["one","two","three","four"]}'
+    assertContains "$result" 'key_value:
+  key: value'
+    assertContains "$result" '  list:
+    - one
+    - two'
 }
 
 testFileFirstCompatibility() {
@@ -69,7 +72,7 @@ testJsonScalarTypes() {
 }
 
 testYqStyleOutputFlags() {
-    assertEquals '{"name":"two","value":2}' "$(./ysh -o=json ".object_list.list[1]" test/test.yml)"
+    assertEquals '{"name":"two","value":2}' "$(./ysh --json -o=json ".object_list.list[1]" test/test.yml)"
     assertEquals "value" "$(./ysh --output-format=raw ".key_value.key" test/test.yml)"
     ./ysh --indent=0 -o=yaml '.' test/test.yml >/dev/null 2>&1
     assertEquals 2 $?
@@ -77,9 +80,25 @@ testYqStyleOutputFlags() {
     assertEquals 2 $?
 }
 
-testCollectionsEmitJsonByDefault() {
-    assertEquals '["one","two","three","four"]' "$(./ysh ".simple_list.list" test/test.yml)"
-    assertEquals '{"name":"two","value":2}' "$(./ysh ".object_list.list[1]" test/test.yml)"
+testCollectionsEmitYamlByDefault() {
+    default_file=$SHUNIT_TMPDIR/default.yml
+    printf '%s\n' 'base: &base {q: 1}' 'list: # all' '  - name: a # first' '    on: true' '  - name: b' 'use:' '  <<: *base' '  w: 2' 'pair:' '  - &s x' '  - *s' > "$default_file"
+    assertEquals '- name: a # first
+  on: true
+- name: b' "$(./ysh '.list' "$default_file")"
+    assertEquals 'a
+b' "$(./ysh '.list[].name' "$default_file")"
+    assertEquals 'x
+---
+&base {q: 1}
+---
+a' "$(./ysh '.pair[0], .base, .list[0].name' "$default_file")"
+    assertEquals 'q: 1
+w: 2' "$(./ysh '.use' "$default_file")"
+    assertEquals '- &s x
+- *s' "$(./ysh '.pair' "$default_file")"
+    assertEquals '{"a":[1]}' "$(printf '{"a": [1]}' | ./ysh -p json .)"
+    rm -f "$default_file"
 }
 
 testFlowCollections() {
@@ -95,8 +114,8 @@ testBlockScalars() {
 }
 
 testBlockAndIndentlessSequences() {
-    assertEquals '["item1","item2"]' "$(./ysh ".indented" test/issues.yml)"
-    assertEquals '["item1","item2"]' "$(./ysh ".indentless" test/issues.yml)"
+    assertEquals '["item1","item2"]' "$(./ysh --json ".indented" test/issues.yml)"
+    assertEquals '["item1","item2"]' "$(./ysh --json ".indentless" test/issues.yml)"
     assertEquals "ten" "$(./ysh ".long_list[10]" test/issues.yml)"
     assertEquals '[["one","two"],[["three"]]]' "$(printf '%s\n' '- - one' '  - two' '- - - three' | ./ysh --json '.')"
 }
@@ -104,7 +123,7 @@ testBlockAndIndentlessSequences() {
 testScalarAndCollectionAliases() {
     assertEquals "hello" "$(./ysh ".scalar_alias" test/advanced.yml)"
     assertEquals "true" "$(./ysh ".mapping_alias.nested.enabled" test/advanced.yml)"
-    assertEquals '["first","second"]' "$(./ysh ".list_alias" test/advanced.yml)"
+    assertEquals '["first","second"]' "$(./ysh --json ".list_alias" test/advanced.yml)"
     assertEquals "b" "$(./ysh ".flow_alias.y[1]" test/advanced.yml)"
     assertEquals "1" "$(./ysh ".sequence_aliases[1].x" test/advanced.yml)"
     assertEquals '"unicode anchor"' "$(printf '%s\n' '- &😁 unicode anchor' | ./ysh --json '.[0]')"
@@ -112,10 +131,10 @@ testScalarAndCollectionAliases() {
 }
 
 testMergeKeysAndPrecedence() {
-    assertEquals '{"color":"red","size":"large","shape":"square"}' "$(./ysh ".merged" test/advanced.yml)"
-    assertEquals '{"color":"green","size":"small"}' "$(./ysh ".inline_merge" test/advanced.yml)"
-    assertEquals '{"from":"flow","active":true}' "$(./ysh ".literal_merge" test/advanced.yml)"
-    assertEquals '{"color":"purple","size":"small","shape":"square"}' "$(./ysh ".block_merge" test/advanced.yml)"
+    assertEquals '{"color":"red","size":"large","shape":"square"}' "$(./ysh --json ".merged" test/advanced.yml)"
+    assertEquals '{"color":"green","size":"small"}' "$(./ysh --json ".inline_merge" test/advanced.yml)"
+    assertEquals '{"from":"flow","active":true}' "$(./ysh --json ".literal_merge" test/advanced.yml)"
+    assertEquals '{"color":"purple","size":"small","shape":"square"}' "$(./ysh --json ".block_merge" test/advanced.yml)"
     assertEquals "literal" "$(./ysh '.["quoted_merge_key"]["<<"]' test/advanced.yml)"
 }
 
@@ -174,8 +193,8 @@ testExpressionAlternativeDefaults() {
 testExpressionCollectionHelpers() {
     assertEquals "3" "$(./ysh '.services | length' test/expressions.yml)"
     assertEquals "8" "$(./ysh '.metadata.owner | length' test/expressions.yml)"
-    assertEquals '["owner","region"]' "$(./ysh '.metadata | keys' test/expressions.yml)"
-    assertEquals '[0,1,2]' "$(./ysh '.services | keys' test/expressions.yml)"
+    assertEquals '["owner","region"]' "$(./ysh --json '.metadata | keys' test/expressions.yml)"
+    assertEquals '[0,1,2]' "$(./ysh --json '.services | keys' test/expressions.yml)"
     assertEquals "true" "$(./ysh '.metadata | has("owner")' test/expressions.yml)"
     assertEquals "false" "$(./ysh '.metadata | has("missing")' test/expressions.yml)"
     assertEquals "true" "$(./ysh '.services | has(2)' test/expressions.yml)"
@@ -365,6 +384,47 @@ testInplaceEditsKeepAliasesValid() {
     assertContains "$(./ysh -i '.base = {"b": 1}' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'removes the anchor &I'
     assertContains "$(./ysh -i 'del(.use) | .base = 5' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'merge source'
     assertEquals "$before" "$(cat "$SHUNIT_TMPDIR/inplace.yml")"
+}
+
+testUpdatesReadFromTheWholeInput() {
+    update='{a: 1, b: 2, l: [1], m: {k: v, z: deep}, key: k, items: [{a: 1, b: 10}, {a: 2, b: 20}]}'
+    assertEquals '[3,2]' "$(echo "$update" | ./ysh --json '.a += .b | [.a, .b]')"
+    assertEquals '[2,3]' "$(echo "$update" | ./ysh --json '(.a, .b) += .a | [.a, .b]')"
+    assertEquals '[2,1]' "$(echo "$update" | ./ysh --json '(.a, .b) = (.b, .a) | [.a, .b]')"
+    assertEquals '[{"a":11,"b":10},{"a":22,"b":20}]' "$(echo "$update" | ./ysh --json '[.items[] | .a += .b]')"
+    assertEquals '[{"a":10,"b":10,"c":10},{"a":20,"b":20,"c":20}]' "$(echo "$update" | ./ysh --json '[.items[] | (.a, .c) = .b]')"
+    assertEquals '[1,1]' "$(echo "$update" | ./ysh --json '.a = (.l[] | select(. > 9)) | .a += (.l[] | select(. > 9)) | [.a, .l[0]]')"
+    assertEquals '"v"' "$(echo "$update" | ./ysh --json '.m[.key]')"
+    assertEquals '"v"' "$(echo "$update" | ./ysh --json '. as $r | {"id": "k"} | $r.m[.id]')"
+}
+
+testVariablesKeepTheirValue() {
+    bound='{a: 1, b: 2, m: {k: v}, s: &s [x], t: *s}'
+    assertEquals '[2,1]' "$(echo "$bound" | ./ysh --json '.a as $x | .b as $y | .b = $x | .a = $y | [.a, .b]')"
+    assertEquals '{"k":"v"}' "$(echo "$bound" | ./ysh --json '. as $r | del(.m) | $r.m')"
+    assertEquals '[{"k":"v"},{"k":"n"}]' "$(echo "$bound" | ./ysh --json '.m as $x | ($x | .k = "n") as $n | [.m, $n]')"
+    assertEquals '{"k":"n"}' "$(echo "$bound" | ./ysh --json '.m ref $x | $x.k = "n" | .m')"
+    assertEquals '["m","k"]' "$(echo "$bound" | ./ysh --json '.m as $x | .a = 5 | $x.k | path')"
+    bound_file=$SHUNIT_TMPDIR/bound.yml
+    printf 'a: 1 # one\nm: # map\n  k:   v\nn: 2\n' > "$bound_file"
+    ./ysh -i --preserve-only '.m as $x | ($x | .k = "changed") as $y | .n = $x.k | .a = $y.k' "$bound_file"
+    assertEquals 'a: changed # one
+m: # map
+  k:   v
+n: changed' "$(cat "$bound_file")"
+    rm -f "$bound_file"
+}
+
+testWildcardsPaddingAndExplode() {
+    assertEquals '[true,true,false,true,false,false]' "$(echo '{s: "a.cat", n: 12}' | ./ysh --json '[.s == "*cat", .s == "a?c*", .s == "?cat", .n == "1*", .nope == "*", .s != "*.*"]')"
+    assertEquals '{"l":[1,null,3],"n":[null,{"x":1}]}' "$(echo '{l: [1], n: }' | ./ysh --json '.l[2] = 3 | .n[1].x = 1')"
+    assertContains "$(echo '{l: [1]}' | ./ysh '.l[-3] = 3' 2>&1)" 'index -3 is before the start'
+    exploded=$(printf 'x: &x {q: 1}\ny: *x\nz: {<<: *x}\n')
+    assertEquals 'x: &x {q: 1}
+y:
+  q: 1
+z: {<<: *x}' "$(echo "$exploded" | ./ysh 'explode(.y)')"
+    assertContains "$(echo "$exploded" | ./ysh 'explode(.x)' 2>&1)" 'cannot explode the anchor &x'
 }
 
 testExpressionReduceAndDeepMerge() {
@@ -1494,10 +1554,9 @@ testExplicitScalarKeys() {
 
 testRootScalarsAndCollections() {
     assertEquals "https://yaml.sh" "$(printf "%s\n" "https://yaml.sh" | ./ysh ".")"
-    assertEquals '["one","two"]' "$(printf "%s\n" "[one, two]" | ./ysh ".")"
+    assertEquals '["one","two"]' "$(printf "%s\n" "[one, two]" | ./ysh --json ".")"
     result=$(printf "%s\n" "{one: 1, two: 2}" | ./ysh ".")
-    assertContains "$result" '"one":1'
-    assertContains "$result" '"two":2'
+    assertEquals '{one: 1, two: 2}' "$result"
 }
 
 testEmptyStreamsAndDocuments() {

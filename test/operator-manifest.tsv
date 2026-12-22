@@ -19,7 +19,7 @@ operator	Empty	supported	empty produces no results	testExitStatusAndEmptyStreams
 operator	Encode and decode	focused	from_json, from_yaml, from_toml, from_ini, from_xml, from_props, from_csv, from_tsv; matching to_* and shorthand forms; Base64, URI, shell	testConfigurationFormatCodecs, testExpressionPortableUtilities
 operator	Entries	supported	to_entries, from_entries, with_entries	testExpressionEntries
 operator	Environment	supported	env, strenv, envsubst options; disable switch	testExpressionEnvironmentComposition
-operator	Equals	supported	scalar == and !=	testExpressionSelectAndComparisons
+operator	Equals	supported	scalar == and !=, with * and ? wildcards	testExpressionSelectAndComparisons
 operator	Error	supported	error(message) with short-circuiting guards	testExpressionErrorGuards
 operator	Eval	focused	eval(EXPR) compiles YAML.sh expressions dynamically with node and depth ceilings	testExpressionPortableUtilities
 operator	File context	supported	filename, fileIndex, multi-file and writable eval-all context	testMultipleInputEvaluationAndMetadata
@@ -63,5 +63,5 @@ operator	Traverse	supported	keys, dynamic keys, indexes, splats, optional traver
 operator	Union	supported	comma streams	testExpressionMapAndCommaStreams
 operator	Unique	supported	unique, unique_by	testExpressionProjectedCollectionsAndQuantifiers
 operator	Validate	focused	validate, schema_valid, schema_errors against JSON Schema 2020-12 profile	testConfigurationSchemaContracts
-operator	Variables	supported	value bindings, ref, dynamic lookup, reducer bindings	testExpressionVariablesAndDynamicIndexes
+operator	Variables	supported	as keeps a value, ref binds a place, dynamic lookup, reducer bindings	testExpressionVariablesAndDynamicIndexes
 operator	With	supported	scoped updates over one or many matches	testExpressionStructuralContextAndScopedUpdates

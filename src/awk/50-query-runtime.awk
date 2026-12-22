@@ -4,7 +4,7 @@ function explain_path(node,    depth, current, parent, edge, i, result, key, pat
     while (current) {
         if ((current in expression_missing_parent) && !expression_placeholder_attached[current]) {
             parent = expression_missing_parent[current]
-            edge = "key " expression_missing_key[current]
+            edge = (current in expression_missing_index) ? "index " expression_missing_index[current] : "key " expression_missing_key[current]
         } else if (current in node_parent) {
             parent = node_parent[current]
             edge = node_parent_edge[current]
@@ -65,10 +65,10 @@ function expression_effective_root(node,    current) {
 function expression_path(node,    result, depth, current, edge, i, path_edge) {
     result = new_node("sequence", 0, "", "", "")
     depth = 0
-    current = node
+    current = expression_placed_node(node)
     while (current in node_parent) {
         path_edge[++depth] = node_parent_edge[current]
-        current = node_parent[current]
+        current = expression_placed_node(node_parent[current])
     }
     for (i = depth; i >= 1; i--) {
         edge = path_edge[i]
@@ -82,8 +82,8 @@ function expression_path(node,    result, depth, current, edge, i, path_edge) {
 }
 
 function expression_root(node,    current) {
-    current = node
-    while (current in node_parent) current = node_parent[current]
+    current = expression_placed_node(node)
+    while (current in node_parent) current = expression_placed_node(node_parent[current])
     return current
 }
 
@@ -97,6 +97,7 @@ function expression_input_file(node,    current) {
 }
 
 function expression_mark_changed(node,    file) {
+    if (expression_detached_copy(node)) return
     file = expression_input_file(node)
     expression_file_changed[file] = 1
 }
@@ -792,8 +793,41 @@ function expression_nodes_equal(left, right,    left_node, right_node) {
     return node_type[left_node] == node_type[right_node] && node_value[left_node] == node_value[right_node]
 }
 
+# "*" matches any run of characters and "?" matches one. The pattern is walked
+# directly so that every other character stays literal.
+function expression_wildcard_match(value, pattern,    v, p, value_length, pattern_length, star, resume, char) {
+    value_length = length(value)
+    pattern_length = length(pattern)
+    v = p = 1
+    while (v <= value_length) {
+        char = p <= pattern_length ? substr(pattern, p, 1) : ""
+        if (char == "*") {
+            star = p++
+            resume = v
+        } else if (char != "" && (char == "?" || char == substr(value, v, 1))) {
+            p++
+            v++
+        } else if (star) {
+            p = star + 1
+            v = ++resume
+        } else {
+            return 0
+        }
+    }
+    while (p <= pattern_length && substr(pattern, p, 1) == "*") p++
+    return p > pattern_length
+}
+
 function expression_compare(left, right, operator,    left_node, right_node, left_value, right_value, equal) {
     equal = expression_nodes_equal(left, right)
+    if (!equal && (operator == "==" || operator == "!=")) {
+        left_node = resolve_alias(left)
+        right_node = resolve_alias(right)
+        if (node_kind[left_node] == "scalar" && node_kind[right_node] == "scalar" &&
+            node_type[left_node] != "null" && node_type[right_node] == "string" && node_value[right_node] ~ /[*?]/) {
+            equal = expression_wildcard_match(node_value[left_node], node_value[right_node])
+        }
+    }
     if (operator == "==") {
         return equal
     }
@@ -950,19 +984,40 @@ function expression_clear_node(node,    i, key, has_merge) {
     if (has_any_anchor) delete node_anchor[node]
 }
 
-function expression_attach_missing(node,    parent, key) {
+function expression_missing_item(parent, position,    node) {
+    node = expression_null()
+    expression_missing_parent[node] = parent
+    expression_missing_index[node] = position
+    return node
+}
+
+function expression_attach_missing(node,    parent, key, position, kind) {
     if (!(node in expression_missing_parent) || expression_placeholder_attached[node]) {
         return
     }
     parent = expression_missing_parent[node]
     key = expression_missing_key[node]
-    if (parent in expression_missing_parent) {
-        if (node_kind[parent] == "scalar" && node_type[parent] == "null") {
-            node_kind[parent] = "mapping"
-            delete node_type[parent]
-            delete node_value[parent]
+    kind = (node in expression_missing_index) ? "sequence" : "mapping"
+    if (node_kind[parent] == "scalar" && node_type[parent] == "null") {
+        node_kind[parent] = kind
+        delete node_type[parent]
+        delete node_value[parent]
+        if (has_any_style) delete node_style[parent]
+    }
+    if (parent in expression_missing_parent) expression_attach_missing(parent)
+    if (kind == "sequence") {
+        position = expression_missing_index[node]
+        if (node_kind[parent] != "sequence") {
+            fail("cannot create index " position " below " expression_type_name(parent))
         }
-        expression_attach_missing(parent)
+        if (position < 0) {
+            fail("index " (position - sequence_count[parent]) " is before the start of a sequence with " (sequence_count[parent] + 0) " items")
+        }
+        while (sequence_count[parent] + 0 < position) add_sequence(parent, expression_null(), 0)
+        if (sequence_count[parent] + 0 > position) fail("index " position " was filled by the same update")
+        add_sequence(parent, node, 0)
+        expression_placeholder_attached[node] = 1
+        return
     }
     if (node_kind[parent] != "mapping") {
         fail("cannot create key " key " below " expression_type_name(parent))
@@ -1004,6 +1059,122 @@ function expression_node_state_equal(left, right,    i) {
         }
     }
     return 1
+}
+
+# "as" binds a value and "ref" binds a place. A bound value needs its own copy
+# only when the rest of the query can change what it was taken from.
+function expression_bound_value(expression, node,    i, kind) {
+    if (expression in expression_by_reference) return node
+    if (!(expression in expression_binding_copies)) {
+        # The body was parsed between the bound expression and the binding.
+        for (i = expression_left[expression] + 1; i < expression; i++) {
+            kind = expression_kind[i]
+            if (kind == "assign" || kind == "update" || kind == "compound" || kind == "del" || kind == "setpath" ||
+                kind == "delpaths" || kind == "explode" || kind == "apply_patch" || kind == "merge_patch" || kind == "eval") break
+        }
+        expression_binding_copies[expression] = i < expression
+    }
+    if (!expression_binding_copies[expression]) return node
+    i = node_count
+    node = expression_copy_value(node, i)
+    # Let each binding copy up to one whole input beyond the query's node limit.
+    i = node_count - i
+    if (max_nodes > 0 && (expression_binding_allowance[expression] += i) <= parsed_node_count) max_nodes += i
+    return node
+}
+
+# Unlike expression_clone_node, keep aliases, anchors, and merge keys, and
+# remember the original so that line, key, and path still describe it. Nodes
+# numbered above root belong to this copy.
+function expression_copy_value(node, root,    copy, i) {
+    copy = expression_clone_shell(node)
+    expression_copied_from[copy] = node
+    has_copied_values = 1
+    expression_latest_copy[node] = copy
+    if (node_anchor_of(node) != "") node_anchor[copy] = node_anchor[node]
+    if (node_kind[node] == "alias") {
+        # Anchors come before their aliases, so an anchor inside this value has
+        # already been copied. Otherwise the alias keeps its original target.
+        alias_target[copy] = alias_target[node]
+        if (expression_latest_copy[alias_target[node]] > root) alias_target[copy] = expression_latest_copy[alias_target[node]]
+    } else if (node_kind[node] == "sequence") {
+        for (i = 1; i <= sequence_count[node]; i++) {
+            add_sequence(copy, expression_copy_value(sequence_child[node, i], root), 0)
+        }
+    } else if (node_kind[node] == "mapping") {
+        for (i = 1; i <= mapping_count[node]; i++) {
+            add_mapping(copy, mapping_key[node, i], expression_copy_value(mapping_child[node, i], root), 0,
+                (node in mapping_has_merge) && ((node SUBSEP i) in mapping_merge))
+        }
+    }
+    return copy
+}
+
+function expression_placed_node(node) {
+    return !(node in node_parent) && (node in expression_copied_from) ? expression_copied_from[node] : node
+}
+
+function expression_source_line(node) {
+    if (!(node in node_line) && (node in expression_copied_from)) node = expression_copied_from[node]
+    return (node in node_line) ? node_line[node] : 0
+}
+
+function expression_detached_copy(node) {
+    return has_copied_values && (expression_effective_root(node) in expression_copied_from)
+}
+
+# A changed copy no longer stands for the source text it was taken from.
+function expression_forget_origin(node) {
+    while (node) {
+        delete node_origin[node]
+        if ((node in expression_missing_parent) && !expression_placeholder_attached[node]) node = expression_missing_parent[node]
+        else node = (node in node_parent) ? node_parent[node] : 0
+    }
+}
+
+function expression_is_within(node, ancestor) {
+    while (node && node != ancestor) node = (node in node_parent) ? node_parent[node] : 0
+    return node == ancestor
+}
+
+# Expanding a value removes its anchors, which aliases elsewhere may still need.
+function expression_check_explode(target,    i, alias) {
+    for (i = 1; i <= alias_node_count; i++) {
+        alias = alias_nodes[i]
+        if (node_kind[alias] == "alias" && expression_is_within(alias_target[alias], target) && !expression_is_within(alias, target) &&
+            (expression_root(alias) in root_document)) {
+            fail("cannot explode the anchor &" node_value[alias] " while an alias outside the selection uses it; explode a value that contains both")
+        }
+    }
+}
+
+function expression_stream_is_documents(stream,    i) {
+    for (i = 1; i <= expression_stream_count[stream]; i++) {
+        if (!(expression_stream_node[stream, i] in root_document)) return 0
+    }
+    return 1
+}
+
+# Work out every new value before writing any of them, so that no target sees
+# another target's update. An empty right side changes nothing.
+function expression_assign(kind, expression, input,    targets, sources, target_count, source_count, i, node, values) {
+    sources = expression_evaluate(expression_right[expression], input)
+    source_count = expression_stream_count[sources]
+    if (!source_count) return
+    targets = expression_evaluate(expression_left[expression], input)
+    target_count = expression_stream_count[targets]
+    for (i = 1; i <= target_count; i++) {
+        if (kind == "compound") {
+            values[i] = expression_arithmetic(expression_stream_node[targets, i], expression_stream_node[sources, source_count], expression_value[expression])
+        } else {
+            values[i] = expression_stream_node[sources, source_count == target_count ? i : 1]
+            if (target_count > 1) values[i] = expression_clone_node(values[i])
+        }
+    }
+    for (i = 1; i <= target_count; i++) {
+        node = expression_stream_node[targets, i]
+        expression_apply_replace(node, values[i], (node in expression_missing_parent) && !expression_placeholder_attached[node])
+    }
 }
 
 function expression_replace_node(target, source, already_cloned,    clone, has_parent, saved_parent, has_edge, saved_edge, has_line, saved_line, has_document, saved_document, saved_anchor, i, key, child, clone_has_merge) {
@@ -1940,8 +2111,8 @@ function expression_evaluate_context(kind, expression, input,    output, middle,
                 expression_stream_push(output, expression_path(node))
             } else if (kind == "root") {
                 expression_stream_push(output, expression_root(node))
-            } else if (node in node_parent) {
-                expression_stream_push(output, node_parent[node])
+            } else if (expression_placed_node(node) in node_parent) {
+                expression_stream_push(output, node_parent[expression_placed_node(node)])
             }
         }
         return output
@@ -1958,8 +2129,9 @@ function expression_evaluate_context(kind, expression, input,    output, middle,
         node = expression_stream_node[input, i]
         resolved = resolve_alias(node)
         if (kind == "node_line") {
-            expression_stream_push(output, expression_scalar(((node in node_line) ? node_line[node] : 0) "", "int"))
+            expression_stream_push(output, expression_scalar(expression_source_line(node) "", "int"))
         } else if (kind == "node_column") {
+            if (node in expression_copied_from) node = expression_copied_from[node]
             expression_stream_push(output, expression_scalar(((node in node_column) ? node_column[node] : 0) "", "int"))
         } else if (kind == "node_tag") {
             expression_stream_push(output, expression_scalar(expression_type_name(resolved), "string"))
@@ -1976,7 +2148,8 @@ function expression_evaluate_context(kind, expression, input,    output, middle,
             expression_stream_push(output, expression_scalar((has_any_comment && (node in node_head_comment)) ? node_head_comment[node] : "", "string"))
         } else if (kind == "node_foot_comment") {
             expression_stream_push(output, expression_scalar((has_any_comment && (node in node_foot_comment)) ? node_foot_comment[node] : "", "string"))
-        } else if (kind == "node_key" && (node in node_parent)) {
+        } else if (kind == "node_key" && (expression_placed_node(node) in node_parent)) {
+            if (node in expression_copied_from) node = expression_copied_from[node]
             key = (node in node_parent_edge) ? node_parent_edge[node] : ""
             result_node = substr(key, 1, 6) == "index " ? expression_scalar(substr(key, 7), "int") : expression_scalar(substr(key, 5), "string")
             node_origin[result_node] = node
@@ -2260,7 +2433,7 @@ function expression_dispatch_initialize() {
         "identity split_doc empty error env strenv to_number envsubst literal interpolate variable array object " \
         "recursive negate arithmetic pipe bind reduce with explode")
     expression_dispatch_register("navigation",
-        "first filter pick omit pivot comma slice key index each dynamic setpath delpaths assign update del " \
+        "first filter pick omit pivot comma slice key index each dynamic setpath delpaths compound assign update del " \
         "select compare and or not alternative")
     expression_dispatch_register("collections",
         "map map_values to_entries from_entries with_entries array_to_map sort unique reverse flatten sort_keys " \

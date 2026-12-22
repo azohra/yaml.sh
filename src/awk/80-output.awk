@@ -249,7 +249,7 @@ function output_events(document) {
 function output_expression_node(target, output_mode,    resolved) {
     resolved = resolve_alias(target)
     if (output_mode == "line") {
-        print (target in node_line) ? node_line[target] : 0
+        print expression_source_line(target)
     } else if (output_mode == "type") {
         if (node_kind[resolved] == "scalar") {
             print node_type[resolved]
@@ -279,10 +279,41 @@ function output_expression_node(target, output_mode,    resolved) {
         } else {
             emit_yaml(target)
         }
-    } else {
+    } else if (input_format == "json") {
         emit_json(target)
         printf "\n"
+    } else {
+        emit_yaml(has_any_alias && output_leaves_alias_behind(target) ? expression_clone_node(target) : target)
     }
+}
+
+# Whether printing only this value would show an alias without its anchor. The
+# parser requires an anchor before its aliases, so one ordered walk settles it.
+function output_leaves_alias_behind(target) {
+    output_walk_serial++
+    return output_walk_finds_loose_alias(target)
+}
+
+function output_walk_finds_loose_alias(node,    i) {
+    if (node_kind[node] == "alias") return output_walk_seen[alias_target[node]] != output_walk_serial
+    output_walk_seen[node] = output_walk_serial
+    if (node_kind[node] == "sequence") {
+        for (i = 1; i <= sequence_count[node]; i++) if (output_walk_finds_loose_alias(sequence_child[node, i])) return 1
+    } else if (node_kind[node] == "mapping") {
+        for (i = 1; i <= mapping_count[node]; i++) if (output_walk_finds_loose_alias(mapping_child[node, i])) return 1
+    }
+    return 0
+}
+
+# YAML results form one stream. Default output keeps plain values one per line
+# and separates results only where a mapping or sequence needs a boundary.
+function output_needs_separator(target, output_mode,    is_collection, needed) {
+    if (output_mode == "yaml") return emitted_output_count > 0
+    if (output_mode != "value" || input_format == "json") return 0
+    is_collection = node_kind[resolve_alias(target)] != "scalar"
+    needed = emitted_output_count > 0 && (is_collection || emitted_collection)
+    emitted_collection = is_collection
+    return needed
 }
 
 function output_expression_results(results, output_mode,    i) {
@@ -292,7 +323,7 @@ function output_expression_results(results, output_mode,    i) {
         final_result_truthy = expression_truthy(expression_stream_node[results, final_result_count])
     }
     for (i = 1; i <= expression_stream_count[results]; i++) {
-        if (output_mode == "yaml" && emitted_output_count > 0) {
+        if (output_needs_separator(expression_stream_node[results, i], output_mode)) {
             print "---"
         }
         output_expression_node(expression_stream_node[results, i], output_mode)

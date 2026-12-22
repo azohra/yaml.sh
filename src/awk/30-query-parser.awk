@@ -666,19 +666,14 @@ function expression_parse_alternative(    left, right) {
     return left
 }
 
-function expression_parse_assignment(    left, right, kind, operator, identity, arithmetic) {
+function expression_parse_assignment(    left, right, kind, operator) {
     left = expression_parse_alternative()
     if (expression_token_type == "assign" || expression_token_type == "update" || expression_token_type == "compound") {
         kind = expression_token_type
         operator = expression_token_value
         expression_lex_next()
         right = expression_parse_assignment()
-        if (kind == "compound") {
-            identity = expression_new("identity", 0, 0, "")
-            arithmetic = expression_new("arithmetic", identity, right, substr(operator, 1, 1))
-            return expression_new("update", left, arithmetic, "")
-        }
-        return expression_new(kind, left, right, "")
+        return expression_new(kind, left, right, kind == "compound" ? substr(operator, 1, 1) : "")
     }
     return left
 }
@@ -692,7 +687,9 @@ function expression_parse_pipe(    left, right, variable, initial, update, reduc
         expression_lex_next()
         expression_expect("pipe")
         right = expression_parse_pipe()
-        return expression_new("bind", left, right, variable)
+        left = expression_new("bind", left, right, variable)
+        expression_by_reference[left] = 1
+        return left
     }
     if (expression_token_type == "as") {
         expression_lex_next()

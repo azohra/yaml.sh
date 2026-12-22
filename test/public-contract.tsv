@@ -12,8 +12,9 @@ yaml	multi-document-streams	supported	core	test:testMultipleDocuments
 yaml	fail-closed-boundary	supported	core	gate:test/parser-boundaries.sh
 query	paths-streams-and-filters	supported	core	test:testExpressionIterationAndPipes
 query	construction-and-collections	supported	core	test:testExpressionArrayAndObjectConstruction
-query	updates-and-deletion	supported	core	test:testExpressionRelativeAndCompoundUpdates
-query	variables-and-reducers	supported	core	test:testExpressionReduceAndDeepMerge
+output	yaml-by-default	supported	core	test:testCollectionsEmitYamlByDefault
+query	updates-and-deletion	supported	core	test:testUpdatesReadFromTheWholeInput
+query	variables-and-reducers	supported	core	test:testVariablesKeepTheirValue
 query	graph-and-source-metadata	supported	core	test:testExpressionWritableYamlGraphMetadata
 query	yq-shaped-compatibility	focused	compatibility	gate:test/differential.sh
 query	dynamic-eval	focused	supporting	test:testExpressionPortableUtilities

@@ -54,12 +54,15 @@ ysh '.services[] | select(.enabled) | .name' config.yml
 # api
 ```
 
-Collections print as compact JSON by default:
+Mappings and sequences print as YAML, with their comments:
 
 ```sh
 ysh '.services[0]' config.yml
-# {"name":"api","enabled":true}
+# name: api
+# enabled: true
 ```
+
+Add `--json` when a script needs JSON.
 
 Omit the file to read standard input:
 
@@ -72,7 +75,7 @@ printf '%s\n' 'answer: 42' | ysh '.answer'
 Print transformed YAML without changing the file:
 
 ```sh
-ysh -o yaml '.release.channel = "stable"' config.yml
+ysh '.release.channel = "stable"' config.yml
 ```
 
 Preview the exact in-place change:
@@ -94,7 +97,7 @@ Common edits retain comments and surrounding formatting. Add `--preserve-only` t
 Use `-n` to create a document without reading input:
 
 ```sh
-ysh -n -o yaml '{name: "api", enabled: true}'
+ysh -n '{name: "api", enabled: true}'
 ```
 
 Input can also be JSON, TOML, INI, or XML:

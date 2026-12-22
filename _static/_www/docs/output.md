@@ -2,23 +2,26 @@
 
 The same query can return a value, JSON, YAML, TOML, INI, XML, a node type, its expanded tag, or its source line.
 
-## Default value output
+## Default output
 
-Scalar nodes print decoded text:
+Scalars print as plain text:
 
 ```sh
 ysh '.server.host' config.yml
 # localhost
 ```
 
-Mappings and sequences emit compact JSON because a collection cannot be represented safely as one unquoted shell value:
+Mappings and sequences print as YAML, keeping their comments and flow or block style:
 
 ```sh
-ysh '.server.ports' config.yml
-# [8080,8443]
+ysh '.services[0]' config.yml
+# name: api
+# port: 8080 # public
 ```
 
-Expressions may return more than one node. Each scalar or compact JSON collection is written on its own line:
+An alias whose anchor is outside the selection is printed as the value it refers to, so what you see is always complete on its own. JSON input (`-p json` or a `.json` file) prints mappings and sequences as compact JSON instead.
+
+Expressions may return more than one node. Scalars are written one per line, and `---` separates a mapping or sequence from the results around it:
 
 ```sh
 ysh '.services[] | select(.enabled) | .name' config.yml
@@ -38,15 +41,15 @@ Recognized nulls, booleans, integers, and finite floats become native JSON value
 
 ## YAML
 
-Use `-y`, `-o yaml`, `-o=yaml`, or `--output-format=yaml` to serialize selected or transformed nodes:
+Mappings and sequences are already YAML by default. Use `-y`, `-o yaml`, `-o=yaml`, or `--output-format=yaml` to write every result as YAML, including quoted scalars and results from JSON input:
 
 ```sh
-ysh -o yaml '.release.channel = "stable"' config.yml
+ysh -o yaml '.release' config.json
 ```
 
-Multiple results are separated with `---`, producing a valid YAML stream. Anchors, aliases, tags, and merge edges are emitted when they still exist in the selected graph.
+Every result is separated with `---`, producing a valid YAML stream. Anchors, aliases, tags, and merge edges are emitted when they still exist in the selected graph.
 
-Set YAML indentation from 1 through 9 spaces with `-I N` or `--indent=N`. Use `--unwrap-scalar=false` when default value output should retain a scalar's YAML quoting, tag, and line comment.
+Set YAML indentation from 1 through 9 spaces with `-I N` or `--indent=N`. Use `--unwrap-scalar=false` when default output should retain a scalar's YAML quoting, tag, and line comment.
 
 The emitter is semantic. It uses a stable layout while retaining recorded head, line, and foot comments plus supported scalar and collection styles. Blank lines, spacing, directive spelling, and exact scalar formatting are not reconstructed unless a source edit owns that presentation.
 

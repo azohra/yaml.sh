@@ -223,6 +223,10 @@ function presentation_queue_comment_after(line, value, indent,    item) {
 
 function presentation_track_comment(node, property, as_key, value,    source, start, end, line, indent, parent, i) {
     if (!inplace_mode || !presentation_possible) return 0
+    if (expression_detached_copy(node)) {
+        expression_forget_origin(node)
+        return 1
+    }
     source = (node in node_origin) ? node_origin[node] : node
     if (presentation_flow_owner(source)) return 0
 
@@ -439,6 +443,10 @@ function presentation_track_replace(target, source,    line, raw, resolved_sourc
     if (!inplace_mode || !presentation_possible) {
         return
     }
+    if (expression_detached_copy(target)) {
+        expression_forget_origin(target)
+        return
+    }
     resolved_source = resolve_alias(source)
     flow_owner = presentation_flow_owner(target)
     if (flow_owner) {
@@ -592,6 +600,10 @@ function presentation_span_end(target,    is_item, keep_blank, keep_indent, star
 # the target's line; otherwise both are found by scanning the container.
 function presentation_track_delete(target, located, previous, shares_line,    parent, line, end, raw, indent, text, i, count, sibling, flow_owner, lower) {
     if (!inplace_mode || !presentation_possible) {
+        return
+    }
+    if (expression_detached_copy(target)) {
+        expression_forget_origin(target)
         return
     }
     # Deleting from inside a flow collection rewrites that collection. Deleting

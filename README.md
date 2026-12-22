@@ -61,8 +61,8 @@ Use paths, pipes, filters, reducers, construction, and updates while keeping YAM
 
 ```sh
 ysh '.albums | map(select(.rating >= 9)) | map(.title)' music.yml
-ysh -n -o yaml '{name: "Ada", tags: ["awk", "yaml"]}'
-ysh -o yaml '.count += 1 | del(.draft)' notes.yml
+ysh -n '{name: "Ada", tags: ["awk", "yaml"]}'
+ysh '.count += 1 | del(.draft)' notes.yml
 ysh eval-all '. as $doc ireduce ({}; . * $doc)' defaults.yml local.yml
 ```
 
@@ -84,7 +84,7 @@ YAML.sh can update scalars, collections, block scalars, comments, and ordering w
 ysh --schema service.schema.json '.' service.yml
 ysh --apply-patch change.json --preserve-only --diff service.yml
 ysh --merge-patch production.json -i service.yml
-ysh --json --generate-patch desired.yml '.' current.yml > change.json
+ysh --generate-patch desired.yml '.' current.yml > change.json
 ```
 
 JSON Pointer, JSON Patch, Merge Patch, and a documented JSON Schema profile are built in. YAML.sh reads and writes JSON, YAML, TOML, INI, and XML; expression codecs cover properties, CSV, TSV, Base64, URI, and shell quoting.

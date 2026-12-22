@@ -26,7 +26,14 @@ Check the [operator reference](operators.md) before moving a large expression. A
 
 | Area | YAML.sh behaviour |
 | --- | --- |
-| Collections and equality | `==` and `!=` compare scalar values; mappings and sequences do not use structural equality. |
+| Reads during an update | The right side of `=` and `+=` is read once, before anything changes. `(.a, .b) = (.b, .a)` swaps the two values, and each result of `.items[] \| .a += .b` uses its own `b`. |
+| Lookups inside a pipe | In `. as $r \| .m \| $r.n[.key]`, `.key` is read from the current value, `.m`. |
+| Missing values | A missing scalar prints an empty line, where yq prints `null`. |
+| Paths that cannot exist | Assigning below a scalar, or before the start of a sequence, is an error. |
+| Anchors | `-i` refuses an edit that would leave an alias without its anchor. `explode(PATH)` refuses to expand an anchor that an alias elsewhere uses. |
+| Multiple results | `---` separates mappings and sequences, so that several results are still valid YAML. |
+| Aliases in output | An alias whose anchor is outside the selection prints as its value rather than as `*name`. |
+| Input formats | TOML, INI, and XML input print as YAML unless `-o` asks for another format. |
 | Sorting | `sort` and `sort_by` order numbers numerically and strings in ASCII byte order; `sort_keys` orders mapping keys in ASCII byte order. |
 | Regular expressions | `test` and global `sub` use the host AWK's POSIX ERE engine. Flags, capture objects, and replacement backreferences are not supported. |
 | Date and time | Date/time query operators are not implemented. TOML date/time values can still be decoded and encoded. |

@@ -22,7 +22,7 @@ Anchors and tag handles are scoped to one document. Empty explicit documents are
 `split_doc` marks every selected result as a separate YAML document:
 
 ```sh
-ysh -o yaml '.services[] | split_doc' config.yml
+ysh '.services[] | split_doc' config.yml
 ```
 
 Multiple YAML results are always separated with `---`, so applying `split_doc` more than once does not change the output.

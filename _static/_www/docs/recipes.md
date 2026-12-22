@@ -167,7 +167,7 @@ ysh --document 2 '.spec' stream.yml
 ## Build new YAML
 
 ```sh
-ysh -n -o yaml '{name: "api", enabled: true, ports: [8080, 8443]}'
+ysh -n '{name: "api", enabled: true, ports: [8080, 8443]}'
 ```
 
 ## Inspect a strange document

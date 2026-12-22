@@ -50,7 +50,7 @@ ysh --merge-patch production.merge.json --diff deploy.yml
 ## Generate a patch
 
 ```sh
-ysh --json --generate-patch desired.yml '.' current.yml > change.json
+ysh --generate-patch desired.yml '.' current.yml > change.json
 ```
 
 Generation is deterministic. Mapping changes become ordered remove, replace, and add operations; changed sequences and unlike node kinds use a replace operation. Applying the generated patch reproduces the target graph.

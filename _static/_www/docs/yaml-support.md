@@ -38,7 +38,7 @@ Scalar values print as text in default output. Recognized types also drive numer
 - First-source precedence within merge sequences.
 - Undefined, forward, recursive, and non-mapping merge-source validation.
 
-Aliases retain node identity internally. JSON and normal value output resolve aliases to their target content.
+Aliases retain node identity internally. JSON output resolves aliases to their target content. Default output does so when the anchor is outside the printed value.
 
 ## Tags and directives
 
