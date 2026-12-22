@@ -57,6 +57,7 @@ function validate_written_aliases(file_filter,    document, i, node) {
         node = key_alias_node[i]
         if (!node_parent_of(node) && !(node in root_document) && !(node_line[node] in presentation_deleted_line)) continue
         if (file_filter != "" && expression_input_file(node) != file_filter) continue
+        if (!(node in written_node) && (node in written_copy)) node = written_copy[node]
         if (!(node in written_node) || node_value[node] != key_alias_value[i]) {
             fail("this edit changes &" key_alias_name[i] " while the key *" key_alias_name[i] " still uses it; update or delete the key too")
         }

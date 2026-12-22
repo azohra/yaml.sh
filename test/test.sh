@@ -308,6 +308,8 @@ assertInplaceEdit() {
 
 testInplaceEditsInsideListItems() {
     assertInplaceEdit 'm:\n  - x: 1\n    y: 2\n  - 3\n' '.m[0].z = 3' 'm:\n  - x: 1\n    y: 2\n    z: 3\n  - 3\n'
+    assertInplaceEdit 'm:\n  - x: 1\n    y: 2\n  - 3\n' '.m[0] += {"z": 3}' 'm:\n  - x: 1\n    y: 2\n    z: 3\n  - 3\n'
+    assertInplaceEdit 'x:\n- 1\ny: 2\n# end\n' '. += {"z": 3}' 'x:\n- 1\ny: 2\nz: 3\n# end\n'
     assertInplaceEdit 'm:\n  - x: |\n      z\n    y: 2\n' '.m[0].x = "a"' 'm:\n  - x: |-\n      a\n    y: 2\n'
     assertInplaceEdit 'm:\n  - x:\n    - 1\n    y: 2\n' '.m[0].x += [2]' 'm:\n  - x:\n    - 1\n    - 2\n    y: 2\n'
     assertInplaceEdit 'm:\n  - - 1\n    - 2\n  - - 3\n' '.m[0][0] = 5' 'm:\n  - - 5\n    - 2\n  - - 3\n'
@@ -336,6 +338,10 @@ testInplaceEditsKeepTheQueriedValue() {
     assertInplaceEdit 'k: a\n  b\nc: 1\n' '.k = 7' 'k: 7\nc: 1\n'
     assertInplaceEdit 'k:\n  a\n  b\n' '.k = 7' 'k: 7\n'
     assertInplaceEdit '? k\n: 1\nc: 1\n' 'del(.k)' 'c: 1\n'
+    assertInplaceEdit '? a\n? b\nc:\n' '.b = 7' 'a: null\nb: 7\nc: null\n'
+    assertEquals '1
+2
+3' "$(printf '? a\n? b\nc:\n' | ./ysh '.[] | line')"
     assertInplaceEdit '- |+\n  a\n\n' '. += [7]' '- |+\n  a\n\n- 7\n'
     assertInplaceEdit 'k: |-\n  a\n  \tb\n' '.c = 1' 'k: |-\n  a\n  \tb\nc: 1\n'
     assertInplaceEdit '? k\n: |2\n    a\n  b\nf: >2\n    a\n\n  b\nc: 1\n' '.c = 2' '? k\n: |2\n    a\n  b\nf: >2\n    a\n\n  b\nc: 2\n'

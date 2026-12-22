@@ -318,7 +318,7 @@ function presentation_track_collection_reorder(target, source, kind,    parent, 
     previous_end = header
     for (i = 1; i <= count; i++) {
         child = kind == "mapping" ? mapping_child[target, i] : sequence_child[target, i]
-        if (node_line[child] <= header) {
+        if (node_line[child] <= header || presentation_explicit_entry(node_line[child])) {
             return 0
         }
         presentation_original_start[serial, child] = presentation_attached_start(child, previous_end + 1)
@@ -381,7 +381,7 @@ function presentation_track_sequence_append(target, source,    parent, header, f
         return 0
     }
     raw = raw_input_line[first]
-    indent = presentation_spaces(raw)
+    indent = presentation_indent(sequence_child[target, 1], first)
     if (substr(trim(raw), 1, 1) != "-") {
         return 0
     }
@@ -394,7 +394,7 @@ function presentation_track_sequence_append(target, source,    parent, header, f
     return 1
 }
 
-function presentation_track_mapping_append(target, source,    first, after, raw, indent, i, child, origin, item, key) {
+function presentation_track_mapping_append(target, source,    first, after, end, raw, indent, i, child, origin, item, key) {
     if (node_kind[target] != "mapping" || node_kind[source] != "mapping" ||
         mapping_count[target] == 0 || mapping_count[source] <= mapping_count[target]) {
         return 0
@@ -411,15 +411,20 @@ function presentation_track_mapping_append(target, source,    first, after, raw,
         }
     }
     first = node_line[mapping_child[target, 1]]
-    if (first < 1) {
+    if (first < 1 || presentation_explicit_entry(first) || presentation_explicit_entry(node_line[mapping_child[target, mapping_count[target]]])) {
         return 0
     }
     raw = raw_input_line[first]
     if (presentation_has_flow_collection(raw)) {
         return 0
     }
-    indent = presentation_spaces(raw)
-    after = presentation_span_end(target)
+    indent = presentation_indent(mapping_child[target, 1], first)
+    after = 0
+    for (i = 1; i <= mapping_count[target]; i++) {
+        child = mapping_child[target, i]
+        end = node_line[child] > 0 ? presentation_span_end(child) : 0
+        if (end > after) after = end
+    }
     for (i = mapping_count[target] + 1; i <= mapping_count[source]; i++) {
         item = ++presentation_insert_count[after]
         key = mapping_key[source, i]

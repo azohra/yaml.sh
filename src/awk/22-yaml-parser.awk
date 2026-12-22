@@ -757,6 +757,8 @@ function add_explicit_null(indent, source_line,    parent, child) {
     if (!(indent in explicit_key_valid)) {
         return
     }
+    # The key without a value ended earlier; it belongs to its own line.
+    source_line = explicit_key_line[indent]
     parent = mapping_parent(indent, source_line)
     child = new_node("scalar", source_line, "", "null", "")
     add_mapping(parent, explicit_key[indent], child, source_line, 0)
@@ -1144,6 +1146,7 @@ function process_line(raw, source_line,    indent, text, clean, key_text, separa
             explicit_key[indent] = ""
             explicit_key_valid[indent] = 1
             explicit_key_last_line[indent] = source_line
+            explicit_key_line[indent] = source_line
             explicit_key_count++
             if (indent > max_explicit_indent) max_explicit_indent = indent
             explicit_block_node = new_node("scalar", source_line, "", "string", "")
@@ -1157,6 +1160,7 @@ function process_line(raw, source_line,    indent, text, clean, key_text, separa
         explicit_key[indent] = parse_scalar_key(key_text, source_line)
         explicit_key_valid[indent] = 1
         explicit_key_last_line[indent] = source_line
+        explicit_key_line[indent] = source_line
         explicit_key_count++
         if (indent > max_explicit_indent) max_explicit_indent = indent
         return
