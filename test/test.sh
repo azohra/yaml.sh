@@ -307,6 +307,19 @@ testExpressionReduceAndDeepMerge() {
     assertEquals '{"a":{"x":1,"y":3,"z":4},"b":1,"c":2}' "$(./ysh -n --json '{a: {x: 1, y: 2}, b: 1} * {a: {y: 3, z: 4}, c: 2}')"
 }
 
+testReducersExtendTheirResultInPlace() {
+    reduce_file=$SHUNIT_TMPDIR/reduce.yml
+    awk 'BEGIN { while (++i <= 3000) print "- " i }' > "$reduce_file"
+    assertEquals '3000' "$(./ysh --json '.[] as $x ireduce ([]; . + [$x]) | length' "$reduce_file")"
+    assertEquals '3000' "$(./ysh --json '.[] as $x ireduce ({}; . * {"m": {("k" + ($x | to_string)): $x}}) | .m | length' "$reduce_file")"
+    printf 'keep: [a]\nitems: [1, 2, 3]\nm:\n  a: 1 # one\n  b: {c: 2}\n' > "$reduce_file"
+    assertEquals '{"out":["a",1,2,3],"keep":["a"]}' "$(./ysh --json '. as $r | {"out": (.items[] as $x ireduce ($r.keep; . + [$x])), "keep": .keep}' "$reduce_file")"
+    assertEquals '[[],[[]],[[],[[]]]]' "$(./ysh --json '.items[] as $x ireduce ([]; . + [.])' "$reduce_file")"
+    assertEquals '["i","i","i","i","i","i","i","i"]' "$(./ysh --json '.items[] as $x ireduce (["i"]; . + .)' "$reduce_file")"
+    ./ysh -i '. as $r | .m = (.items[] as $x ireduce ($r.m; . * {"b": {("k" + ($x | to_string)): $x}}))' "$reduce_file"
+    assertEquals '{"a":1,"b":{"c":2,"k1":1,"k2":2,"k3":3}}' "$(./ysh --json '.m' "$reduce_file")"
+}
+
 testExpressionMergeModifiers() {
     assertEquals '{"array":[3,4],"value":"right"}' "$(./ysh -n --json '{array: [1, 2], value: "left"} * {array: [3, 4], value: "right"}')"
     assertEquals '{"array":[1,2,3,4],"value":"right"}' "$(./ysh -n --json '{array: [1, 2], value: "left"} *+ {array: [3, 4], value: "right"}')"
@@ -640,6 +653,7 @@ map:
 
 testCommonLinesMatchFullParser() {
     assertEquals '{"name":"café","città":"naïve","crlf":"yes"}' "$(printf 'name: café\ncittà: naïve # ☕\ncrlf: "yes"\r\n' | ./ysh --json .)"
+    assertEquals '{"a":[],"b":["-f",1.5,null,"two w","q","s",true],"c":{"x":1,"y":"z z","e":""}}' "$(printf '%s\n' 'a: [ ]' "b: [-f, 1.5, ~, two w , \"q\",'s',true]" 'c: {x: 1, y:  z z, e: ""}' | ./ysh --json .)"
     assertEquals '[[null],-1,[1]]' "$(printf '%s\n' '- -' '- -1' '- - 1' | ./ysh --json .)"
     assertEquals '{"a":"x y","b":"it'"'"'s","u":"http://h:80/p#f","v":"${X}/${{ a == '"'"'b'"'"' }}","l":["a, b","c"],"m":{"k":1},"app.io/n":"q","q r":[]}' \
         "$(printf '%s\n' 'a: x # c' '  y' "b: it's" 'u: http://h:80/p#f' "v: \${X}/\${{ a == 'b' }}" 'l: ["a, b", c]' 'm: {k: 1}' "app.io/n: 'q' # d" '"q r": []' | ./ysh --json .)"

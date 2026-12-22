@@ -189,6 +189,43 @@ function parse_value(value, source_line, indent, allow_block, column_base,    co
     return record_node_presentation(node, remainder, value, comment_at)
 }
 
+# Most flow collections are one line of plain or simply quoted scalars. Build
+# those directly; return 0, having created nothing, for parse_value to handle.
+function parse_simple_flow(value, source_line,    is_mapping, count, i, piece, separator, first, node, child, pieces, keys, quoted) {
+    is_mapping = substr(value, 1, 1) == "{"
+    value = substr(value, 2, length(value) - 2)
+    count = value ~ /^ *$/ ? 0 : split(value, pieces, ",")
+    for (i = 1; i <= count; i++) {
+        piece = pieces[i]
+        sub(/^ +/, "", piece)
+        sub(/ +$/, "", piece)
+        if (is_mapping) {
+            separator = index(piece, ": ")
+            keys[i] = substr(piece, 1, separator - 1)
+            if (keys[i] !~ /^[A-Za-z_][A-Za-z0-9_.\/-]*$/) return 0
+            piece = substr(piece, separator + 2)
+            sub(/^ +/, "", piece)
+        }
+        quoted[i] = piece ~ /^"[^"\\]*"$/ ? "double" : piece ~ /^'[^']*'$/ ? "single" : ""
+        if (quoted[i]) piece = substr(piece, 2, length(piece) - 2)
+        else if (piece !~ /^-?[A-Za-z0-9_\/.+~]([A-Za-z0-9_\/.+~=()@ -]*[A-Za-z0-9_\/.+~=()@-])?$/) return 0
+        pieces[i] = piece
+    }
+    node = new_node(is_mapping ? "mapping" : "sequence", 0, "", "", "")
+    if (need_style || has_any_comment) {
+        node_style[node] = "flow"
+        has_any_style = 1
+    }
+    for (i = 1; i <= count; i++) {
+        piece = pieces[i]
+        child = new_node("scalar", 0, piece, quoted[i] ? "string" : scalar_type(piece, "", piece), "")
+        if (need_style && quoted[i]) node_style[child] = quoted[i]
+        if (is_mapping) add_mapping(node, keys[i], child, source_line, 0)
+        else add_sequence(node, child, source_line)
+    }
+    return node
+}
+
 function is_plain_scalar_source(value, source_line,    remainder, first) {
     remainder = parse_properties(strip_inline_comment(trim(value)), source_line)
     first = substr(remainder, 1, 1)
@@ -1327,7 +1364,8 @@ function parse_common_line(raw, source_line,    indent, text, comment_at, commen
 
     if (need_positions || !plain) column = colon ? entry_indent + colon + (value == "" ? 1 : 2) : entry_indent + 1
     if (!plain && shape == "flow") {
-        node = parse_value(value, source_line, entry_indent, 1, column)
+        node = need_positions ? 0 : parse_simple_flow(value, source_line)
+        if (!node) node = parse_value(value, source_line, entry_indent, 1, column)
     } else if (!plain && shape == "pending") {
         node = new_node("pending", need_positions ? source_line : 0, "", "", "")
     } else {
