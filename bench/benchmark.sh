@@ -29,7 +29,7 @@ budget_for() {
     case "$1" in
     plain:100) printf '%s' $((3 * BENCH_SCALE)) ;;
     plain:1000) printf '%s' $((10 * BENCH_SCALE)) ;;
-    config:1000) printf '%s' $((10 * BENCH_SCALE)) ;;
+    config:1000) printf '%s' $((6 * BENCH_SCALE)) ;;
     plain:5000) printf '%s' $((45 * BENCH_SCALE)) ;;
     esac
 }

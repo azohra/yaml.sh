@@ -639,6 +639,7 @@ map:
 }
 
 testCommonLinesMatchFullParser() {
+    assertEquals '{"name":"café","città":"naïve","crlf":"yes"}' "$(printf 'name: café\ncittà: naïve # ☕\ncrlf: "yes"\r\n' | ./ysh --json .)"
     assertEquals '[[null],-1,[1]]' "$(printf '%s\n' '- -' '- -1' '- - 1' | ./ysh --json .)"
     assertEquals '{"a":"x y","b":"it'"'"'s","u":"http://h:80/p#f","v":"${X}/${{ a == '"'"'b'"'"' }}","l":["a, b","c"],"m":{"k":1},"app.io/n":"q","q r":[]}' \
         "$(printf '%s\n' 'a: x # c' '  y' "b: it's" 'u: http://h:80/p#f' "v: \${X}/\${{ a == 'b' }}" 'l: ["a, b", c]' 'm: {k: 1}' "app.io/n: 'q' # d" '"q r": []' | ./ysh --json .)"

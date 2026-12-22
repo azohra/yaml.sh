@@ -1167,19 +1167,27 @@ function process_line(raw, source_line,    indent, text, clean, key_text, separa
 # key, and a value that needs no lookahead. Returns 0 without consuming the line
 # for anything else, which process_line then handles in full. Every shape
 # accepted here must build the same graph that process_line would.
-function parse_common_line(raw, source_line,    indent, text, comment_at, comment, dash, colon, key, value, first, plain, shape, entry_indent, parent, node, column, deep, seen_key, entry) {
+function parse_common_line(raw, source_line,    indent, text, comment_at, comment, dash, colon, key, value, first, plain, shape, entry_indent, parent, node, column, colon_seen, depth, deep, seen_key, entry) {
+    if (index(raw, "\r")) sub(/\r$/, "", raw)
     if (!match(raw, /[^ ]/)) return 0
     indent = RSTART - 1
     if (block_active) {
         if (block_content_indent <= 0 || indent < block_content_indent ||
-            substr(raw, RSTART, 1) == "\t" || index(raw, "\r")) return 0
+            substr(raw, RSTART, 1) == "\t") return 0
         append_block_line(substr(raw, block_content_indent + 1), indent > block_content_indent, 0)
         return 1
     }
     if (multiline_scalar_active || multiline_flow_active || document_ended || explicit_key_count || plain_is_root ||
         (plain_node && indent > plain_base_indent)) return 0
 
-    text = indent ? substr(raw, RSTART) : raw
+    entry_indent = indent
+    if (substr(raw, RSTART, 2) == "- ") {
+        dash = 1
+        text = substr(raw, RSTART + 2)
+        entry_indent += 2
+    } else {
+        text = indent ? substr(raw, RSTART) : raw
+    }
     if (index(text, "#")) {
         if (text ~ /^#|["'[{]/) return 0
         comment_at = index(text, " #")
@@ -1189,34 +1197,36 @@ function parse_common_line(raw, source_line,    indent, text, comment_at, commen
             sub(/ +$/, "", text)
         }
     }
-    entry_indent = indent
-    if (substr(text, 1, 2) == "- ") {
-        dash = 1
-        text = substr(text, 3)
-        entry_indent += 2
-    }
     colon = index(text, ":")
     if (!colon) {
         if (!dash) return 0
+    } else if (text ~ /^[A-Za-z0-9_][A-Za-z0-9_.\/-]*: [A-Za-z0-9_\/.+~]([A-Za-z0-9_\/.+~=,()@ -]*[A-Za-z0-9_\/.+~=,()@-])?$/) {
+        # The most common line of all needs no separate look at its value.
+        key = substr(text, 1, colon - 1)
+        plain = 1
     } else if (text ~ /^[A-Za-z0-9_][A-Za-z0-9_.\/-]*:( |$)/) {
         key = substr(text, 1, colon - 1)
     } else if (match(text, /^("[^"\\]+"|'[^']+'):( |$)/)) {
         colon = substr(text, RLENGTH, 1) == " " ? RLENGTH - 1 : RLENGTH
         key = substr(text, 2, colon - 3)
     } else if (dash) {
+        colon_seen = 1
         colon = 0
     } else {
         return 0
     }
     value = colon ? substr(text, colon + 2) : text
+    if (colon) colon_seen = 1
 
-    if (value == "") {
+    if (plain) {
+        first = substr(value, 1, 1)
+    } else if (value == "") {
         if (!colon || length(text) > colon) return 0
         shape = "pending"
     } else {
         first = substr(value, 1, 1)
         if (value ~ /^[A-Za-z0-9_\/.+~$(<=^;\200-\377-]([A-Za-z0-9_\/.+~=,()@$*:;&!?<>^|%#"'\\\200-\377 -]*[A-Za-z0-9_\/.+~=,()@$*;&!?<>^|%#"'\\\200-\377-])?$/) {
-            if (index(value, ": ") || (first == "-" && (value == "-" || substr(value, 2, 1) == " "))) return 0
+            if ((colon_seen && index(value, ": ")) || (first == "-" && (value == "-" || substr(value, 2, 1) == " "))) return 0
             plain = 1
         } else if (first == "\"") {
             if (value !~ /^"[^"]*"$/ || value ~ /\\"$/) return 0
@@ -1284,18 +1294,30 @@ function parse_common_line(raw, source_line,    indent, text, comment_at, commen
             list_node_stk[list_sp] = parent
         }
         if (colon) {
-            node = new_node("mapping", need_positions ? source_line : 0, "", "", "")
+            if (max_nodes > 0 && node_count >= max_nodes) fail("node limit exceeded (max " max_nodes ")")
+            if (deep) fail("collection depth limit exceeded (max " max_depth ")")
+            node = ++node_count
+            node_kind[node] = "mapping"
+            node_depth[node] = depth = node_depth[parent] + 1
+            node_parent[node] = parent
             if (need_positions) {
+                node_line[node] = source_line
                 node_indent[node] = indent
                 node_column[node] = entry_indent + 1
             }
-            add_sequence(parent, node, source_line)
+            if (need_parent_edge) node_parent_edge[node] = "index " (sequence_count[parent] + 0)
+            if (document_index != file_document_offset) node_document[node] = document_index - file_document_offset
+            if (combined_files_mode) {
+                node_file_index[node] = current_input_file_index
+                node_filename[node] = current_input_filename
+            }
+            sequence_child[parent, ++sequence_count[parent]] = node
             if (parser_pending_comment != "") parser_record_content(node, 0)
             if (ctx_sp == 0 || ctx_indent[ctx_sp] != indent) ctx_indent[++ctx_sp] = indent
             ctx_node[ctx_sp] = node
             container_entry_indent[node] = entry_indent
             parent = node
-            deep = max_depth > 0 && node_depth[parent] >= max_depth
+            deep = max_depth > 0 && depth >= max_depth
             if (!deep) {
                 common_mapping = parent
                 common_mapping_indent = entry_indent
