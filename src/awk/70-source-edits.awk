@@ -637,6 +637,11 @@ function presentation_track_delete(target, located, previous, shares_line,    pa
     end = presentation_span_end(target)
     line = presentation_attached_start(target, lower)
     for (i = line; i <= end; i++) {
+        # An addition waiting here may belong to the deleted value.
+        if ((i in presentation_insert_count) || (i in presentation_sequence_insert_count)) {
+            presentation_possible = 0
+            return
+        }
         presentation_deleted_line[i] = 1
     }
 }

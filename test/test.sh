@@ -328,6 +328,8 @@ testInplaceEditsKeepTheQueriedValue() {
     assertInplaceEdit 'm: # c\n  x: 1\n\nb: 2\n' 'del(.m.x)' 'm: {} # c\n\nb: 2\n'
     assertInplaceEdit 'm:\n  - 1\n  - 2\nb: 2\n' 'del(.m[])' 'm: []\nb: 2\n'
     assertInplaceEdit 'x: 1\n' 'del(.x)' '{}\n'
+    assertInplaceEdit 'm:\n  x: 1\nb: 2\n' '.m.y = 3 | del(.m)' 'b: 2\n'
+    assertInplaceEdit 'm:\n  x: 1\n  y: 2\nb: 2\n' '.m.z = 3 | del(.m.y)' 'm:\n  x: 1\n  z: 3\nb: 2\n'
     assertInplaceEdit 'x:\nl:\n  -\n  - 2\n' '.x = 1 | .l[0] = 1' 'x: 1\nl:\n  - 1\n  - 2\n'
     assertInplaceEdit 'k: |\n  text # no\nb: 1\n' '.k = 4' 'k: 4\nb: 1\n'
     assertInplaceEdit 'k: |\n  text\n' '.k = "  x"' 'k: "  x"\n'
