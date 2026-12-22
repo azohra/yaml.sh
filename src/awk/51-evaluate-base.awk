@@ -205,7 +205,7 @@ function expression_evaluate_base(kind, expression, input,    output, middle, le
         if (eval_all_mode && expression == eval_all_top_expression) {
             left_stream = expression_evaluate(expression_left[expression], input)
             for (j = 1; j <= expression_stream_count[left_stream]; j++) {
-                expression_variable_node[variable] = expression_stream_node[left_stream, j]
+                expression_variable_node[variable] = expression_bound_value(expression, expression_stream_node[left_stream, j])
                 right_stream = expression_evaluate(expression_right[expression], input)
                 expression_stream_append(output, right_stream)
             }
@@ -214,7 +214,7 @@ function expression_evaluate_base(kind, expression, input,    output, middle, le
                 single = expression_stream_single(expression_stream_node[input, i])
                 left_stream = expression_evaluate(expression_left[expression], single)
                 for (j = 1; j <= expression_stream_count[left_stream]; j++) {
-                    expression_variable_node[variable] = expression_stream_node[left_stream, j]
+                    expression_variable_node[variable] = expression_bound_value(expression, expression_stream_node[left_stream, j])
                     right_stream = expression_evaluate(expression_right[expression], single)
                     expression_stream_append(output, right_stream)
                 }
@@ -281,11 +281,21 @@ function expression_evaluate_base(kind, expression, input,    output, middle, le
     }
     if (kind == "explode") {
         for (i = 1; i <= expression_stream_count[input]; i++) {
-            single = expression_stream_single(expression_stream_node[input, i])
-            middle = expression_evaluate(expression_left[expression], single)
-            for (j = 1; j <= expression_stream_count[middle]; j++) {
-                expression_stream_push(output, expression_clone_node(expression_stream_node[middle, j]))
+            node = expression_stream_node[input, i]
+            if (expression_kind[expression_left[expression]] == "identity") {
+                expression_stream_push(output, expression_clone_node(node))
+                continue
             }
+            middle = expression_evaluate(expression_left[expression], expression_stream_single(node))
+            for (j = 1; j <= expression_stream_count[middle]; j++) {
+                child = expression_stream_node[middle, j]
+                if (!(child in expression_missing_parent) || expression_placeholder_attached[child]) {
+                    expression_check_explode(child)
+                    expression_apply_replace(child, expression_clone_node(child), 0)
+                    if (has_any_anchor) delete node_anchor[child]
+                }
+            }
+            expression_stream_push(output, node)
         }
         return output
     }

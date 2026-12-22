@@ -500,7 +500,11 @@ function yaml_collection_text(node, indent, step,    i, child, inline, propertie
             chunks[++cc] = (i > 1 ? "\n" : "") prefix "- " inline
         } else {
             properties = yaml_properties(child)
-            chunks[++cc] = (i > 1 ? "\n" : "") prefix "-" (properties == "" ? "" : " " properties) "\n" yaml_collection_text(child, indent + step, step)
+            if (properties == "") {
+                chunks[++cc] = (i > 1 ? "\n" : "") prefix "- " substr(yaml_collection_text(child, indent + 2, step), indent + 3)
+            } else {
+                chunks[++cc] = (i > 1 ? "\n" : "") prefix "- " properties "\n" yaml_collection_text(child, indent + step, step)
+            }
         }
     }
     return codec_join_chunks(chunks, cc)
@@ -522,11 +526,21 @@ function yaml_node_text(node, indent, step,    inline, properties, body) {
     return properties == "" ? body : properties "\n" body
 }
 
-function emit_yaml_collection(node, indent,    i, child, inline, properties, key, has_merge, prefix) {
-    prefix = yaml_spaces(indent)
+# A collection can start on its parent's "- " line unless a tag, anchor, or
+# comment has to come between them.
+function yaml_starts_inline(node, properties,    first) {
+    if (properties != "" || yaml_line_comment(node) != "") return 0
+    if (node_kind[node] == "mapping") return !(mapping_child[node, 1] in node_key_head_comment)
+    return !(sequence_child[node, 1] in node_head_comment)
+}
+
+# continued means the caller already printed the first entry's indentation.
+function emit_yaml_collection(node, indent, continued,    i, child, inline, properties, key, has_merge, prefix) {
+    prefix = continued ? "" : yaml_spaces(indent)
     if (node_kind[node] == "mapping") {
         has_merge = has_any_merge && (node in mapping_has_merge)
         for (i = 1; i <= mapping_count[node]; i++) {
+            if (i == 2) prefix = yaml_spaces(indent)
             key = mapping_key[node, i]
             child = mapping_child[node, i]
             if (child in node_key_head_comment) emit_yaml_comment(node_key_head_comment[child], indent)
@@ -562,6 +576,7 @@ function emit_yaml_collection(node, indent,    i, child, inline, properties, key
         return
     }
     for (i = 1; i <= sequence_count[node]; i++) {
+        if (i == 2) prefix = yaml_spaces(indent)
         child = sequence_child[node, i]
         if (child in node_head_comment) emit_yaml_comment(node_head_comment[child], indent)
         printf "%s-", prefix
@@ -577,11 +592,13 @@ function emit_yaml_collection(node, indent,    i, child, inline, properties, key
             printf " %s%s\n", inline, yaml_line_comment(child)
         } else {
             properties = yaml_properties(child)
-            if (properties != "") {
-                printf " %s", properties
+            if (yaml_starts_inline(child, properties)) {
+                printf " "
+                emit_yaml_collection(child, indent + 2, 1)
+            } else {
+                printf "%s%s\n", (properties == "" ? "" : " " properties), yaml_line_comment(child)
+                emit_yaml_collection(child, indent + yaml_indent)
             }
-            printf "%s\n", yaml_line_comment(child)
-            emit_yaml_collection(child, indent + yaml_indent)
         }
         if (child in node_foot_comment) emit_yaml_comment(node_foot_comment[child], indent)
     }

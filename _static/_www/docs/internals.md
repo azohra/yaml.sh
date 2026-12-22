@@ -68,7 +68,7 @@ Merge entries stay marked edges in the graph. Lookup checks explicit entries fir
 
 ## Expression streams
 
-The expression parser builds an operator tree with explicit precedence for streams, lexical binding and `ref`, pipes, assignment, alternatives, booleans, comparisons, arithmetic, and traversal. Evaluation passes numbered streams of node references between operators. Variables hold node identity; dynamic indexes evaluate computed keys; reducers repeatedly bind an item while feeding an accumulator through the update expression. Utility dispatch isolates codecs, guarded loads, dynamic evaluation, and shuffle from the core traversal and update path.
+The expression parser builds an operator tree with explicit precedence for streams, lexical binding and `ref`, pipes, assignment, alternatives, booleans, comparisons, arithmetic, and traversal. Evaluation passes numbered streams of node references between operators. `ref` variables hold node identity, while `as` variables hold a copy whenever the rest of the query can change the document; dynamic indexes evaluate computed keys; reducers repeatedly bind an item while feeding an accumulator through the update expression. Utility dispatch isolates codecs, guarded loads, dynamic evaluation, and shuffle from the core traversal and update path.
 
 Because streams contain node IDs rather than copied values, type, tag, source line, alias identity, parentage, and merge behaviour survive a pipeline. Assignments replace the selected graph nodes; missing mapping paths use attachable placeholders. Computed booleans, strings, numbers, constructed collections, and key lists are represented as temporary graph nodes and use the same output path as parsed YAML.
 

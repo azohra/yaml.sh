@@ -42,7 +42,7 @@ The pipe passes every result on its left into the expression on its right:
 ysh '.services[] | .name' config.yml
 ```
 
-Streams print one scalar or compact JSON collection per line. `empty` produces zero results, which is useful in branches or `-e` checks.
+Streams print one scalar per line, and separate mappings and sequences with `---`. `empty` produces zero results, which is useful in branches or `-e` checks.
 
 ## Recursive and optional traversal
 
@@ -183,7 +183,7 @@ Array and object literals collect results from the current input. Unquoted ident
 ```sh
 ysh --json '[.services[].name]' config.yml
 ysh --json '{owner: .metadata.owner, count: (.services | length)}' config.yml
-ysh -n -o yaml '{name: "api", enabled: true}'
+ysh -n '{name: "api", enabled: true}'
 ```
 
 `-n` supplies one `null` input without reading standard input, which makes it useful for building a new document.
@@ -197,7 +197,13 @@ ysh '.metadata as $meta | {owner: $meta.owner, region: $meta.region}' config.yml
 ysh '.key as $key | .data[$key]' config.yml
 ```
 
-Use `ref` when the variable is explicitly a writable path reference:
+The variable keeps that value even if the document changes later, so two fields can be swapped:
+
+```sh
+ysh '.blue as $blue | .green as $green | .blue = $green | .green = $blue' config.yml
+```
+
+Updating `$name` changes the variable, not the document. Use `ref` when the variable should be a writable reference to a place in the document:
 
 ```sh
 ysh '.service ref $service | $service.image = "app:stable" | $service.ready = true' deploy.yml
@@ -321,31 +327,31 @@ ysh ea '. as $document ireduce ({}; . * $document)' defaults.yml region.yml secr
 `split_doc` marks each streamed match as its own YAML document. YAML.sh already separates multiple YAML results, so the operator is explicit and idempotent:
 
 ```sh
-ysh -o yaml '.services[] | split_doc' config.yml
+ysh '.services[] | split_doc' config.yml
 ```
 
 ## Assign and delete
 
-`=` evaluates its right side against the original input. `|=` evaluates it relative to each selected node. Missing mapping paths are created as needed.
+`=` evaluates its right side against the original input. `|=` evaluates it relative to each selected node. If the right side produces no result, `=` changes nothing. Missing mapping keys and sequence items are created as needed; assigning past the end of a sequence fills the gap with `null`.
 
 ```sh
-ysh -o yaml '.release.channel = "stable"' config.yml
-ysh -o yaml '.services[].enabled |= not' config.yml
-ysh -o yaml '.services[0].port += 20' config.yml
-ysh -o yaml 'del(.metadata.internal)' config.yml
+ysh '.release.channel = "stable"' config.yml
+ysh '.services[].enabled |= not' config.yml
+ysh '.services[0].port += 20' config.yml
+ysh 'del(.metadata.internal)' config.yml
 ```
 
-The compound forms `+=`, `-=`, `*=`, `/=`, and `%=` are relative arithmetic updates. Parenthesized streamed selections can update several nodes:
+The compound forms `+=`, `-=`, `*=`, `/=`, and `%=` combine each selected node with the right side, which is read from the original input as it is for `=`. `.price += .tax` adds the top-level `tax`. Parenthesized streamed selections can update several nodes:
 
 ```sh
-ysh -o yaml '(.services[] | select(.enabled) | .tier) = "active"' config.yml
+ysh '(.services[] | select(.enabled) | .tier) = "active"' config.yml
 ```
 
 `setpath` creates a path from string keys and non-negative indexes. `delpaths` removes several paths in one transform:
 
 ```sh
-ysh -o yaml 'setpath(["spec", "replicas"]; 4)' deploy.yml
-ysh -o yaml 'delpaths([["metadata", "annotations"], ["metadata", "managedFields"]])' deploy.yml
+ysh 'setpath(["spec", "replicas"]; 4)' deploy.yml
+ysh 'delpaths([["metadata", "annotations"], ["metadata", "managedFields"]])' deploy.yml
 ```
 
 Use `--check` to verify whether files would change without writing or printing diffs (it prints a short summary to stderr, suppressed under `--explain=json`), or `--diff` to preview unified diffs on stdout. Both write nothing and exit `0` when clean, `1` when files would change, and `2` on invalid input or an invalid query. Use `-i` to write the same candidate.
@@ -373,11 +379,11 @@ Aliases are shared graph references. Updating through an alias or an inherited m
 `anchor` and `alias` return a selected node's graph name. `tag`, `anchor`, and `alias` also have writable property forms:
 
 ```sh
-ysh -o yaml '.defaults anchor = "base" | .copy alias = "base"' config.yml
-ysh -o yaml '.release tag = "!release"' config.yml
+ysh '.defaults anchor = "base" | .copy alias = "base"' config.yml
+ysh '.release tag = "!release"' config.yml
 ```
 
-Anchor renames update aliases that already reference the same node. Removing a referenced anchor, creating a duplicate anchor, or constructing a recursive alias fails. `explode(.)` clones the value with aliases and merge keys materialized.
+Anchor renames update aliases that already reference the same node. Removing a referenced anchor, creating a duplicate anchor, or constructing a recursive alias fails. `explode(PATH)` expands the aliases and merge keys under that path and returns the whole input. It fails if an alias elsewhere still needs an anchor under that path.
 
 ## Presentation
 
@@ -389,7 +395,7 @@ ysh -i '.image line_comment = "promoted by release"' deploy.yml
 ysh -i '.image head_comment = "managed by release"' deploy.yml
 ysh -i '(.image | key) foot_comment = "keep this key"' deploy.yml
 ysh -i '.image style = "double" | .labels style = "flow"' deploy.yml
-ysh -o yaml '.notes style = "literal"' deploy.yml
+ysh '.notes style = "literal"' deploy.yml
 ```
 
 Scalar styles can be reset or set to `plain`, `single`, `double`, `literal`, or `folded`. Collections can be reset to block output or set to `flow`. Block comment edits participate in strict source preservation; comments inside changed flow spans may require semantic emission.

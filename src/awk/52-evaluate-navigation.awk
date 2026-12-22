@@ -173,7 +173,7 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
                 if (child) {
                     expression_stream_push(output, child)
                 } else if (node_kind[resolved] == "sequence" || !expression_optional[expression]) {
-                    expression_stream_push(output, expression_null())
+                    expression_stream_push(output, expression_missing_item(resolved, collection))
                 }
             } else if (node_kind[resolved] == "sequence") {
                 for (j = 1; j <= sequence_count[resolved]; j++) {
@@ -204,11 +204,22 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
         return output
     }
     if (kind == "dynamic") {
+        # Like any other argument, an index expression reads the value the whole
+        # path starts from. Variables and literals do not depend on it.
+        key = expression_kind[expression_right[expression]]
+        if (expression_stream_count[input] > 1 && key != "variable" && key != "literal" &&
+            expression_kind[expression_left[expression]] != "identity") {
+            for (i = 1; i <= expression_stream_count[input]; i++) {
+                single = expression_stream_single(expression_stream_node[input, i])
+                expression_stream_append(output, expression_evaluate(expression, single))
+            }
+            return output
+        }
         middle = expression_kind[expression_left[expression]] == "identity" ? input : expression_evaluate(expression_left[expression], input)
         for (i = 1; i <= expression_stream_count[middle]; i++) {
             node = expression_stream_node[middle, i]
             resolved = resolve_alias(node)
-            single = expression_stream_single(resolved)
+            single = expression_kind[expression_left[expression]] == "identity" ? expression_stream_single(resolved) : input
             argument_stream = expression_evaluate(expression_right[expression], single)
             for (j = 1; j <= expression_stream_count[argument_stream]; j++) {
                 argument = resolve_alias(expression_stream_node[argument_stream, j])
@@ -223,7 +234,7 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
                     if (collection >= 0 && collection < sequence_count[resolved]) {
                         expression_stream_push(output, sequence_child[resolved, collection + 1])
                     } else {
-                        expression_stream_push(output, expression_null())
+                        expression_stream_push(output, expression_missing_item(resolved, collection))
                     }
                 } else if (node_kind[resolved] == "mapping") {
                     key = node_value[argument]
@@ -243,17 +254,18 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
         }
         return output
     }
-    if ((kind == "assign" || kind == "update") && expression_kind[expression_left[expression]] == "node_property") {
+    if ((kind == "assign" || kind == "update" || kind == "compound") && expression_kind[expression_left[expression]] == "node_property") {
         property_expression = expression_left[expression]
         property = expression_value[property_expression]
         for (i = 1; i <= expression_stream_count[input]; i++) {
             node = expression_stream_node[input, i]
             single = expression_stream_single(node)
             left_stream = expression_evaluate(expression_left[property_expression], single)
-            if (kind == "assign") {
+            if (kind != "update") {
                 right_stream = expression_evaluate(expression_right[expression], single)
                 if (!expression_stream_count[right_stream]) {
-                    expression_stream_push(right_stream, expression_null())
+                    expression_stream_push(output, node)
+                    continue
                 }
             }
             for (j = 1; j <= expression_stream_count[left_stream]; j++) {
@@ -265,6 +277,9 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
                         expression_stream_push(right_stream, expression_scalar("", "string"))
                     }
                     argument = expression_stream_node[right_stream, 1]
+                } else if (kind == "compound") {
+                    argument = expression_arithmetic(expression_scalar(expression_node_property_value(child, property), "string"),
+                        expression_stream_node[right_stream, expression_stream_count[right_stream]], expression_value[expression])
                 } else {
                     collection = expression_stream_count[right_stream] == expression_stream_count[left_stream] ? j : 1
                     argument = expression_stream_node[right_stream, collection]
@@ -326,28 +341,28 @@ function expression_evaluate_navigation(kind, expression, input,    output, midd
         }
         return output
     }
-    if (kind == "assign" || kind == "update") {
-        left_stream = expression_evaluate(expression_left[expression], input)
-        if (kind == "assign") {
-            right_stream = expression_evaluate(expression_right[expression], input)
-            if (!expression_stream_count[right_stream]) {
-                expression_stream_push(right_stream, expression_null())
-            }
-            for (i = 1; i <= expression_stream_count[left_stream]; i++) {
-                j = expression_stream_count[right_stream] == expression_stream_count[left_stream] ? i : 1
-                node = expression_stream_node[left_stream, i]
-                expression_apply_replace(node, expression_stream_node[right_stream, j],
-                    (node in expression_missing_parent) && !expression_placeholder_attached[node])
-            }
+    if (kind == "assign" || kind == "compound") {
+        # A stream of whole documents is one shared input, so that one file can
+        # supply another. Any other stream updates each value from itself.
+        if (expression_stream_count[input] < 2 || expression_stream_is_documents(input)) {
+            expression_assign(kind, expression, input)
         } else {
-            for (i = 1; i <= expression_stream_count[left_stream]; i++) {
-                node = expression_stream_node[left_stream, i]
-                single = expression_stream_single(node)
-                right_stream = expression_evaluate(expression_right[expression], single)
-                child = expression_stream_first_or_null(right_stream)
-                expression_apply_replace(node, child,
-                    (node in expression_missing_parent) && !expression_placeholder_attached[node])
+            for (i = 1; i <= expression_stream_count[input]; i++) {
+                expression_assign(kind, expression, expression_stream_single(expression_stream_node[input, i]))
             }
+        }
+        expression_stream_append(output, input)
+        return output
+    }
+    if (kind == "update") {
+        left_stream = expression_evaluate(expression_left[expression], input)
+        for (i = 1; i <= expression_stream_count[left_stream]; i++) {
+            node = expression_stream_node[left_stream, i]
+            single = expression_stream_single(node)
+            right_stream = expression_evaluate(expression_right[expression], single)
+            child = expression_stream_first_or_null(right_stream)
+            expression_apply_replace(node, child,
+                (node in expression_missing_parent) && !expression_placeholder_attached[node])
         }
         expression_stream_append(output, input)
         return output

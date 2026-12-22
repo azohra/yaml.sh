@@ -384,3 +384,17 @@ expressions.yml	[["name", "age"], ["alice", 3]] | @tsv
 expressions.yml	"name\tage\nalice\t3" | @tsvd
 expressions.yml	{"path": ".metadata.owner", "metadata": {"owner": "platform"}} | eval(.path)
 expressions.yml	{"a": {"b": "one", "c": "two"}} | .a ref $target | $target.b = "changed" | $target.c = "also"
+expressions.yml	.services[0].port += .services[1].port
+expressions.yml	.services[0].port -= .services[2].port | .services[0]
+expressions.yml	.metadata.owner += .metadata.region
+expressions.yml	.metadata.owner = .metadata.region | .metadata
+expressions.yml	.metadata.owner as $x | .metadata.owner = "changed" | .metadata.region = $x | .metadata
+expressions.yml	.metadata as $x | .metadata.owner = "changed" | $x
+expressions.yml	.metadata as $x | ($x | .owner = "changed") | .region
+expressions.yml	.metadata ref $x | $x.owner = "changed" | .metadata
+expressions.yml	.services[] | select(.name == "w*") | .name
+expressions.yml	.services[] | select(.name != "?pi") | .name
+expressions.yml	.empty[2] = "x" | .empty
+expressions.yml	.unset.a.b = 1 | .unset
+expressions.yml	.metadata.owner = (.services[] | select(.port > 99999)) | .metadata
+expressions.yml	explode(.metadata) | .metadata.owner

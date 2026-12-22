@@ -73,13 +73,13 @@ BEGIN {
     }
     query_lower = tolower(query)
     need_positions = inplace_mode || explain_mode || output_mode == "line" || output_mode == "ast" || output_mode == "events" || (query_lower ~ /(line|column|key|eval)/)
-    need_style = !unwrap_scalar_mode || inplace_mode || explain_mode || output_mode == "yaml" || output_mode == "ast" || output_mode == "events" || (query_lower ~ /(style|yaml|to_string|eval)/)
+    need_style = !unwrap_scalar_mode || inplace_mode || explain_mode || output_mode == "yaml" || (output_mode == "value" && input_format != "json") || output_mode == "ast" || output_mode == "events" || (query_lower ~ /(style|yaml|to_string|eval)/)
     need_parent_edge = inplace_mode || explain_mode || (query_lower ~ /(path|key|eval)/)
     readonly_share_safe = !inplace_mode && !explain_mode && !need_positions && !need_parent_edge && \
         patch_file == "" && merge_patch_file == "" && \
         query_lower !~ /(^|[^=!<>])=($|[^=])/ && \
         query_lower !~ /\.\./ && \
-        query_lower !~ /(^|[^a-z0-9_])(del|delpaths|setpath|parent|root|path|key|eval|apply_patch|merge_patch|with|anchor|alias|style|comment)([^a-z0-9_]|$)/
+        query_lower !~ /(^|[^a-z0-9_])(del|delpaths|setpath|parent|root|path|key|eval|apply_patch|merge_patch|with|explode|anchor|alias|style|comment)([^a-z0-9_]|$)/
     need_scalar_parent = !readonly_share_safe || eval_all_mode
     presentation_possible = 1
     current_input_file_index = input_file_index + 0

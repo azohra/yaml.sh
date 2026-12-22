@@ -31,7 +31,7 @@ Examples:
   ysh '.services[] | select(.enabled) | .name' config.yml
   ysh -i '.image.tag = "stable"' service.yml
   ysh --preserve-only --diff '.image.tag = "stable"' services/*.yml
-  ysh -p toml -o yaml '.database' config.toml
+  ysh --json '.database' config.toml
   ysh --schema service.schema.json service.yml
 
 Output:
@@ -40,7 +40,7 @@ Output:
                           value, raw, json, yaml, toml, ini, or xml
   -r, --raw-output        print scalar values without JSON quoting
       --json              emit JSON
-  -y, --yaml-output       emit YAML
+  -y, --yaml-output       emit YAML, including for single values
   -I, --indent N          set YAML indentation from 1 through 9 (default: 2)
       --unwrap-scalar=BOOL
                           unwrap scalar values (default: true)
@@ -90,7 +90,8 @@ The query language supports paths, streams, variables, slices, interpolation,
 portable regexes, maps, reducers, sorting, arithmetic, construction, assignment,
 deletion, deep merge, codecs, dynamic eval, and guarded file loads. Many paths
 and operators will be familiar to yq users.
-Collections emit JSON by default.
+Lists and maps print as YAML by default; add --json for JSON. JSON input prints
+as JSON.
 YAML edits keep comments and formatting when possible; --preserve-only refuses
 the change when they cannot be kept.
 EOF
@@ -1319,6 +1320,9 @@ ${YSH_POSITIONAL_REST}"
             ysh_error "source-aware edits currently require YAML input"
             return 2
         fi
+    fi
+    if [ -n "$YSH_PATCH_TARGET_FILE" ] && [ "$YSH_OUTPUT_MODE" = value ]; then
+        YSH_OUTPUT_MODE=json
     fi
     if [ -n "$YSH_PATCH_TARGET_FILE" ] && { [ "$YSH_INPLACE" -eq 1 ] || [ "$YSH_CHECK" -eq 1 ] || [ "$YSH_DIFF" -eq 1 ]; }; then
         ysh_error "--generate-patch cannot be combined with an edit transaction"

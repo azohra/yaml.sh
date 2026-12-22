@@ -13,8 +13,8 @@ This page lists every YAML.sh expression operator with its signature and accepte
 | Filter | `select(COND)`, `filter(COND)`, `first`, `first(COND)` | `select` filters any stream; `filter` and `first` accept sequences or mappings (`filter` returns a sequence; `first` returns the first item or first match) |
 | Defaults | `LEFT // RIGHT` | Any stream; evaluates `RIGHT` lazily when `LEFT` is absent, `null`, or `false` |
 | Logic | `and`, `or`, `not`, `any`, `all`, `any_c(COND)`, `all_c(COND)` | `and`/`or`/`not` take any value (`null` and `false` are falsey); `any`/`all`/`any_c`/`all_c` require a sequence |
-| Compare | `==`, `!=`, `>`, `>=`, `<`, `<=` | Equality compares scalars (collections are not structurally equal); ordering compares two numbers or two strings |
-| Variables | `as $name`, `ref $name`, `reduce EXPR as $v (INIT; UPDATE)`, `EXPR as $v ireduce (INIT; UPDATE)` | Any stream; `ref` binds a writable path reference |
+| Compare | `==`, `!=`, `>`, `>=`, `<`, `<=` | Equality compares scalars (collections are not structurally equal); `*` and `?` in a string on the right of `==` or `!=` are wildcards; ordering compares two numbers or two strings |
+| Variables | `as $name`, `ref $name`, `reduce EXPR as $v (INIT; UPDATE)`, `EXPR as $v ireduce (INIT; UPDATE)` | Any stream; `as` keeps the value it was given, `ref` binds a writable path reference |
 | Context | `path`, `parent`, `root`, `key`, `line`, `column`, `tag` | Any node (`key` and `parent` emit nothing at the root; generated nodes report line and column `0`) |
 | Input context | `filename`, `fileIndex`, `documentIndex` | Any node in single-file, multi-file, or `eval-all` streams |
 
@@ -30,7 +30,7 @@ This page lists every YAML.sh expression operator with its signature and accepte
 | Arithmetic | `+`, `-`, `*`, `/`, `%` | Numbers; `+` also concatenates two strings or sequences, shallow-merges mappings, and treats `null` as identity; `/` and `%` reject zero |
 | Merge mappings | `*`, `*+`, `*d`, `*?`, `*n` | Two mappings (or two sequences with `*+` / `*d`); modifiers combine (e.g., `*?+`) |
 | YAML properties | `tag`, `anchor`, `alias`, `style`, `head_comment`, `line_comment`, `foot_comment` | Read or assign (`PATH prop = VALUE`); scalar styles: `""`, `plain`, `single`, `double`, `literal`, `folded`; collection styles: `""`, `flow` |
-| Alias materialization | `explode(EXPR)` | Any node; clones the result with aliases and merge keys expanded |
+| Alias materialization | `explode(PATH)` | Any node; expands aliases and merge keys under `PATH` and returns the input |
 
 Updating through an alias or inherited merge value follows the shared YAML node. Anchor renames keep referring aliases valid. Invalid or recursive alias construction fails.
 
