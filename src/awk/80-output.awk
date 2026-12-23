@@ -15,6 +15,78 @@ function expression_all_roots_stream(    input, document) {
     return input
 }
 
+# Whether a query's result stands for the whole document: 2 when it is made from
+# the document, 1 when it is newly built, and 0 when it is a part of it.
+function expression_result_scope(expression,    kind, left, right) {
+    kind = expression_kind[expression]
+    if (kind == "identity") return 2
+    if (kind == "array" || kind == "object") return 1
+    if (kind == "variable") return expression_variable_scope[expression_value[expression]] + 0
+    if (kind == "bind") {
+        expression_variable_scope[expression_value[expression]] = expression_result_scope(expression_left[expression])
+        return expression_result_scope(expression_right[expression])
+    }
+    if (kind == "reduce") return expression_result_scope(expression_right[expression])
+    if (kind == "sort_keys" && expression_kind[expression_left[expression]] == "recursive") return 2
+    if (kind == "slice" || kind == "sort_keys") return expression_result_scope(expression_left[expression])
+    if (kind == "pipe" || kind == "alternative" || kind == "arithmetic") {
+        left = expression_result_scope(expression_left[expression])
+        right = expression_result_scope(expression_right[expression])
+        if (kind == "arithmetic" && (left == 2 || right == 2)) return 2
+        return left < right ? left : right
+    }
+    return index(" select filter pick omit map map_values with_entries to_entries from_entries array_to_map sort sort_by " \
+        "unique unique_by reverse flatten group_by shuffle pivot explode del delpaths setpath with " \
+        "assign update compound apply_patch merge_patch ", " " kind " ") ? 2 : 0
+}
+
+function expression_has_edit(    i) {
+    if (patch_file != "" || merge_patch_file != "" || schema_file != "") return 1
+    for (i = 1; i <= expression_count; i++) {
+        if (index(" assign update compound del delpaths setpath with explode sort_keys apply_patch merge_patch eval ",
+            " " expression_kind[i] " ")) return 1
+    }
+    return 0
+}
+
+# Edits change the document as they run. A query can also build a new document,
+# as in ". * {...}" or "pick([...])", which then replaces the one it came from.
+function save_results(expression, input, results,    count, i, node, root, document, scope, unsaved, part) {
+    count = expression_stream_count[results]
+    for (i = 1; i <= count; i++) {
+        node = expression_stream_node[results, i]
+        if (node in root_document) continue
+        unsaved = 1
+        # A value that is still inside its document can never replace it.
+        if (expression_effective_root(node) in root_document) part = 1
+    }
+    if (!unsaved) return
+    scope = part ? 0 : expression_result_scope(expression)
+    if (!scope) {
+        if (expression_has_edit()) return
+        fail("this query returns part of the document instead of changing it, so there is nothing to save; assign to a path, as in .path = VALUE")
+    }
+    if (count != 1 && count != expression_stream_count[input]) {
+        fail("this query returns " count " results, which cannot be saved as one document; collect them with [...]")
+    }
+    for (i = 1; i <= count; i++) {
+        node = expression_stream_node[results, i]
+        root = expression_stream_node[input, i]
+        if (!(node in root_document)) expression_apply_replace(root, node, 0)
+        else if (node != root) fail("this query moves documents between files, which cannot be saved")
+    }
+    if (count == expression_stream_count[input]) return
+    # One result made from several documents replaces all of the first file's.
+    root = expression_stream_node[input, 1]
+    for (document = 0; document <= document_index; document++) {
+        if (!(document in document_root) || document_root[document] == root ||
+            expression_input_file(document_root[document]) != expression_input_file(root)) continue
+        expression_mark_changed(root)
+        delete document_root[document]
+        presentation_possible = 0
+    }
+}
+
 function transform_all_documents(query, file_filter,    document, doc_start, doc_end, root, expression, input, results) {
     expression = expression_compiled(query)
     if (file_filter != "") {
@@ -34,6 +106,7 @@ function transform_all_documents(query, file_filter,    document, doc_start, doc
         root = document_root[document]
         input = expression_stream_single(root)
         results = configuration_apply_contracts(expression_evaluate(expression, input))
+        save_results(expression, input, results)
         explain_result_count += expression_stream_count[results]
     }
 }
@@ -43,6 +116,7 @@ function transform_eval_all_documents(query,    expression, input, results, i, f
     eval_all_top_expression = expression
     input = expression_all_roots_stream()
     results = configuration_apply_contracts(expression_evaluate(expression, input))
+    save_results(expression, input, results)
     explain_result_count += expression_stream_count[results]
     for (i = 1; i <= expression_stream_count[results]; i++) {
         file = expression_input_file(expression_stream_node[results, i])

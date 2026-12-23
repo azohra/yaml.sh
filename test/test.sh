@@ -369,6 +369,41 @@ testInplaceEditsKeepTheQueriedValue() {
     assertInplaceEdit '? k\n: 1\nt: |2\n    a\n  b\nc: 1\n' 'del(.k)' 't: |2\n    a\n  b\nc: 1\n'
 }
 
+testInplaceSavesWholeDocumentResults() {
+    whole='# top\na: 1 # one\nb: 2\nm: {x: 1}\n'
+    assertInplaceEdit "$whole" '. * {"b": 3, "m": {"y": 2}}' '# top\na: 1 # one\nb: 3\nm: {x: 1, y: 2}\n'
+    assertInplaceEdit "$whole" 'pick(["a"])' '# top\na: 1 # one\n'
+    assertInplaceEdit "$whole" 'omit(["a"]) | .c = 4' '# top\nb: 2\nm: {x: 1}\nc: 4\n'
+    assertInplaceEdit "$whole" '. as $d | $d + {"c": 4}' '# top\na: 1 # one\nb: 2\nm: {x: 1}\nc: 4\n'
+    assertInplaceEdit "$whole" '.a = 5 | .m' '# top\na: 5 # one\nb: 2\nm: {x: 1}\n'
+    assertInplaceEdit "$whole" 'select(.a == 9)' "$whole"
+    assertInplaceEdit "$whole" 'sort_keys(.m) | map_values(. + 1)' "$whole"
+    assertInplaceEdit 'a: 1\n---\na: 2\n' '. + {"b": 3}' 'a: 1\nb: 3\n---\na: 2\nb: 3\n'
+    before=$(cat "$SHUNIT_TMPDIR/inplace.yml")
+    for partial in .a '.a | . + 1' 'keys' 'to_entries | .[0]' '.[]'; do
+        ./ysh -i "$partial" "$SHUNIT_TMPDIR/inplace.yml" > "$SHUNIT_TMPDIR/partial" 2>&1
+        assertEquals "$partial" 1 $?
+        ./ysh --check "$partial" "$SHUNIT_TMPDIR/inplace.yml" > /dev/null 2>&1
+        assertEquals "$partial" 2 $?
+        assertContains "$partial" "$(cat "$SHUNIT_TMPDIR/partial")" 'returns part of the document'
+    done
+    assertContains "$(./ysh -i '., {"z": 1}' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'part of the document'
+    assertEquals "$before" "$(cat "$SHUNIT_TMPDIR/inplace.yml")"
+
+    printf 'b: 2\nm: {y: 2}\n' > "$SHUNIT_TMPDIR/second.yml"
+    printf 'a: 1 # one\nm: {x: 1}\n' > "$SHUNIT_TMPDIR/inplace.yml"
+    ./ysh ea -i 'select(fileIndex == 0) * select(fileIndex == 1)' "$SHUNIT_TMPDIR/inplace.yml" "$SHUNIT_TMPDIR/second.yml"
+    assertEquals 'a: 1 # one
+m: {x: 1, y: 2}
+b: 2' "$(cat "$SHUNIT_TMPDIR/inplace.yml")"
+    assertEquals 'b: 2
+m: {y: 2}' "$(cat "$SHUNIT_TMPDIR/second.yml")"
+    printf 'a: 1\n---\nb: 2\n' > "$SHUNIT_TMPDIR/inplace.yml"
+    ./ysh ea -i '. as $d ireduce ({}; . * $d)' "$SHUNIT_TMPDIR/inplace.yml"
+    assertEquals 'a: 1
+b: 2' "$(cat "$SHUNIT_TMPDIR/inplace.yml")"
+}
+
 testSortKeysSortsTheDocument() {
     sorted='z: 1 # z\na:\n  # d\n  d: 1\n\n  c: [{y: 1, x: 2}] # c\nm: {k: 1, b: 2}\n'
     assertInplaceEdit "$sorted" 'sort_keys(.a)' 'z: 1 # z\na:\n\n  c: [{y: 1, x: 2}] # c\n  # d\n  d: 1\nm: {k: 1, b: 2}\n'

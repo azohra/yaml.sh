@@ -31,6 +31,7 @@ Check the [operator reference](operators.md) before moving a large expression. A
 | Missing values | A missing scalar prints an empty line, where yq prints `null`. |
 | Paths that cannot exist | Assigning below a scalar, or before the start of a sequence, is an error. |
 | Anchors | `-i` refuses an edit that would leave an alias without its anchor. `explode(PATH)` refuses to expand an anchor that an alias elsewhere uses. |
+| Saving part of a document | `-i` refuses a query such as `.image` or `.items \| sort`, where yq replaces the whole file with that part. |
 | Multiple results | `---` separates mappings and sequences, so that several results are still valid YAML. |
 | Aliases in output | An alias whose anchor is outside the selection prints as its value rather than as `*name`. |
 | Input formats | TOML, INI, and XML input print as YAML unless `-o` asks for another format. |

@@ -39,6 +39,14 @@ ysh -i '.image.tag = "stable"' deploy.yml
 
 `--diff` writes nothing and prints unified diffs to stdout. `--check` writes nothing and omits diffs, printing a short change summary to stderr (suppressed under `--explain=json`). Both exit `0` when clean, `1` when files would change, and `2` on invalid input or an invalid query. `-i` writes the same prepared candidate.
 
+A query that builds a new document from the old one is saved too, such as `. * {"debug": false}` or `omit(["draft"])`. Merge one file into another with `eval-all`; the result is written to the first file:
+
+```sh
+ysh eval-all -i 'select(fileIndex == 0) * select(fileIndex == 1)' config.yml overrides.yml
+```
+
+A query that only returns part of a document, such as `.image`, is an error with `-i`, `--check`, and `--diff`, and the file is left untouched.
+
 Evaluation finishes before YAML.sh prepares an edit. For supported changes, it rewrites only the source spans it owns:
 
 | Edit | What stays intact |
