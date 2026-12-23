@@ -377,6 +377,8 @@ testSortKeysSortsTheDocument() {
     ./ysh --check 'sort_keys(..)' "$SHUNIT_TMPDIR/inplace.yml" > /dev/null
     assertEquals 0 $?
     assertInplaceEdit 'a: &b {y: 1, x: 2}\nm:\n  <<: *b\n  k: 1\n  c: *b\n' 'sort_keys(..)' 'a: &b {x: 2, y: 1}\nm:\n  <<: *b\n  c: *b\n  k: 1\n'
+    assertInplaceEdit 'z: &b {y: 1, x: 2}\nm:\n  <<: *b\n  a: *b\n' 'explode(.) | sort_keys(..)' 'm:\n  a: {x: 2, y: 1}\n  x: 2\n  y: 1\nz: {x: 2, y: 1}\n'
+    assertEquals '{y: 1}' "$(printf 'z: &b {y: 1}\na: *b\n' | ./ysh '.z | explode(.)')"
     printf 'a: &b 1\nz: *b\nc: &b 2\n' > "$SHUNIT_TMPDIR/inplace.yml"
     assertContains "$(./ysh -i 'sort_keys(.)' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'moves it below *b'
     printf 'z: &b 1\na: *b\n' > "$SHUNIT_TMPDIR/inplace.yml"
