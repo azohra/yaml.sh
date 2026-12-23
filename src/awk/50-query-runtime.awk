@@ -398,42 +398,44 @@ function expression_sort_nodes(count, keys, idx,    i, resolved, rank, key_val, 
     }
 }
 
-function expression_sort_mapping(node, recursive,    result, collection, count, i, key, child, sorted_key) {
-    result = new_node("mapping", 0, "", "", "")
-    if (!(node in mapping_has_merge)) {
-        count = mapping_count[node]
-        for (i = 1; i <= count; i++) {
-            sorted_key[i] = mapping_key[node, i]
-        }
-    } else {
-        collection = mapping_key_set(node)
-        count = collection_count[collection]
-        for (i = 1; i <= count; i++) {
-            sorted_key[i] = collection_key[collection, i]
-        }
+# Sorts the mapping where it is, so aliases, merge keys, and comments stay with
+# their entries.
+function expression_sort_mapping(node,    count, i, position, sorted_key, children, merges, sorted, changed, mutation_path) {
+    count = mapping_count[node]
+    for (i = 1; i <= count; i++) {
+        sorted_key[i] = mapping_key[node, i]
+        position[sorted_key[i]] = i
     }
     expression_sort_strings(sorted_key, count)
     for (i = 1; i <= count; i++) {
-        key = sorted_key[i]
-        child = mapping_lookup(node, key)
-        add_mapping(result, key, recursive ? expression_sort_keys_clone(child, 1) : expression_clone_node(child), 0, 0)
+        sorted[i] = position[sorted_key[i]]
+        if (sorted[i] != i) changed = 1
     }
-    return result
+    if (!changed) return
+    if (explain_mode && explain_input_target(node)) mutation_path = explain_path(node)
+    if (inplace_mode) presentation_track_sort(node, sorted)
+    for (i = 1; i <= count; i++) {
+        sorted_key[i] = mapping_key[node, i]
+        children[i] = mapping_child[node, i]
+        if ((node SUBSEP i) in mapping_merge) merges[i] = 1
+        delete mapping_merge[node, i]
+    }
+    for (i = 1; i <= count; i++) {
+        mapping_key[node, i] = sorted_key[sorted[i]]
+        mapping_child[node, i] = children[sorted[i]]
+        if (sorted[i] in merges) mapping_merge[node, i] = 1
+    }
+    expression_mark_changed(node)
+    if (explain_mode && explain_input_target(node)) explain_record_mutation("replace", mutation_path, node)
 }
 
-function expression_sort_keys_clone(node, recursive,    resolved, result, i) {
-    resolved = resolve_alias(node)
-    if (node_kind[resolved] == "mapping") {
-        return expression_sort_mapping(resolved, recursive)
+function expression_sort_keys(node, recursive,    i) {
+    if (node_kind[node] == "mapping") {
+        expression_sort_mapping(node)
+        for (i = 1; recursive && i <= mapping_count[node]; i++) expression_sort_keys(mapping_child[node, i], 1)
+    } else if (recursive && node_kind[node] == "sequence") {
+        for (i = 1; i <= sequence_count[node]; i++) expression_sort_keys(sequence_child[node, i], 1)
     }
-    if (recursive && node_kind[resolved] == "sequence") {
-        result = expression_clone_shell(resolved)
-        for (i = 1; i <= sequence_count[resolved]; i++) {
-            add_sequence(result, expression_sort_keys_clone(sequence_child[resolved, i], 1), 0)
-        }
-        return result
-    }
-    return expression_clone_node(node)
 }
 
 function expression_distributes(expr,    kind) {
@@ -1070,7 +1072,7 @@ function expression_bound_value(expression, node,    i, kind) {
         for (i = expression_left[expression] + 1; i < expression; i++) {
             kind = expression_kind[i]
             if (kind == "assign" || kind == "update" || kind == "compound" || kind == "del" || kind == "setpath" ||
-                kind == "delpaths" || kind == "explode" || kind == "apply_patch" || kind == "merge_patch" || kind == "eval") break
+                kind == "delpaths" || kind == "explode" || kind == "sort_keys" || kind == "apply_patch" || kind == "merge_patch" || kind == "eval") break
         }
         expression_binding_copies[expression] = i < expression
     }

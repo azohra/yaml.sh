@@ -34,7 +34,7 @@ Check the [operator reference](operators.md) before moving a large expression. A
 | Multiple results | `---` separates mappings and sequences, so that several results are still valid YAML. |
 | Aliases in output | An alias whose anchor is outside the selection prints as its value rather than as `*name`. |
 | Input formats | TOML, INI, and XML input print as YAML unless `-o` asks for another format. |
-| Sorting | `sort` and `sort_by` order numbers numerically and strings in ASCII byte order; `sort_keys` orders mapping keys in ASCII byte order. |
+| Sorting | `sort` and `sort_by` order numbers numerically and strings in ASCII byte order; `sort_keys` orders mapping keys in ASCII byte order. `sort_keys(PATH)` returns the sorted value, where yq returns the whole input. |
 | Regular expressions | `test` and global `sub` use the host AWK's POSIX ERE engine. Flags, capture objects, and replacement backreferences are not supported. |
 | Date and time | Date/time query operators are not implemented. TOML date/time values can still be decoded and encoded. |
 | XML | XML is a data codec with DTDs and custom entities disabled and a documented `+@attribute` / `+content` shape, not XPath or yq's full XML flag surface. |

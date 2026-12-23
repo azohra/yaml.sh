@@ -398,3 +398,6 @@ expressions.yml	.empty[2] = "x" | .empty
 expressions.yml	.unset.a.b = 1 | .unset
 expressions.yml	.metadata.owner = (.services[] | select(.port > 99999)) | .metadata
 expressions.yml	explode(.metadata) | .metadata.owner
+expressions.yml	sort_keys(.)
+expressions.yml	.metadata |= sort_keys(.)
+expressions.yml	sort_keys(..) | .services[0]

@@ -79,7 +79,7 @@ BEGIN {
         patch_file == "" && merge_patch_file == "" && \
         query_lower !~ /(^|[^=!<>])=($|[^=])/ && \
         query_lower !~ /\.\./ && \
-        query_lower !~ /(^|[^a-z0-9_])(del|delpaths|setpath|parent|root|path|key|eval|apply_patch|merge_patch|with|explode|anchor|alias|style|comment)([^a-z0-9_]|$)/
+        query_lower !~ /(^|[^a-z0-9_])(del|delpaths|setpath|parent|root|path|key|eval|apply_patch|merge_patch|with|explode|sort_keys|anchor|alias|style|comment)([^a-z0-9_]|$)/
     need_scalar_parent = !readonly_share_safe || eval_all_mode
     presentation_possible = 1
     current_input_file_index = input_file_index + 0

@@ -369,6 +369,22 @@ testInplaceEditsKeepTheQueriedValue() {
     assertInplaceEdit '? k\n: 1\nt: |2\n    a\n  b\nc: 1\n' 'del(.k)' 't: |2\n    a\n  b\nc: 1\n'
 }
 
+testSortKeysSortsTheDocument() {
+    sorted='z: 1 # z\na:\n  # d\n  d: 1\n\n  c: [{y: 1, x: 2}] # c\nm: {k: 1, b: 2}\n'
+    assertInplaceEdit "$sorted" 'sort_keys(.a)' 'z: 1 # z\na:\n\n  c: [{y: 1, x: 2}] # c\n  # d\n  d: 1\nm: {k: 1, b: 2}\n'
+    assertInplaceEdit "$sorted" 'sort_keys(.m)' 'z: 1 # z\na:\n  # d\n  d: 1\n\n  c: [{y: 1, x: 2}] # c\nm: {b: 2, k: 1}\n'
+    assertInplaceEdit "$sorted" 'sort_keys(..) | .z = 9' 'a:\n  c: [{x: 2, y: 1}] # c\n  # d\n  d: 1\nm: {b: 2, k: 1}\nz: 9 # z\n'
+    ./ysh --check 'sort_keys(..)' "$SHUNIT_TMPDIR/inplace.yml" > /dev/null
+    assertEquals 0 $?
+    assertInplaceEdit 'a: &b {y: 1, x: 2}\nm:\n  <<: *b\n  k: 1\n  c: *b\n' 'sort_keys(..)' 'a: &b {x: 2, y: 1}\nm:\n  <<: *b\n  c: *b\n  k: 1\n'
+    assertInplaceEdit 'z: &b {y: 1, x: 2}\nm:\n  <<: *b\n  a: *b\n' 'explode(.) | sort_keys(..)' 'm:\n  a: {x: 2, y: 1}\n  x: 2\n  y: 1\nz: {x: 2, y: 1}\n'
+    assertEquals '{y: 1}' "$(printf 'z: &b {y: 1}\na: *b\n' | ./ysh '.z | explode(.)')"
+    printf 'a: &b 1\nz: *b\nc: &b 2\n' > "$SHUNIT_TMPDIR/inplace.yml"
+    assertContains "$(./ysh -i 'sort_keys(.)' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'moves it below *b'
+    printf 'z: &b 1\na: *b\n' > "$SHUNIT_TMPDIR/inplace.yml"
+    assertContains "$(./ysh -i 'sort_keys(.)' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'moves it below *b'
+}
+
 testInplaceEditsKeepAliasesValid() {
     assertInplaceEdit 'base: &A {a: 1}\nuse: *A\n' '.base = 5' 'base: &A 5\nuse: *A\n'
     assertInplaceEdit 'base: &A {a: 1}\nuse: *A\nc: 1\n' 'del(.base, .use)' 'c: 1\n'
@@ -380,7 +396,7 @@ testInplaceEditsKeepAliasesValid() {
     before=$(cat "$SHUNIT_TMPDIR/inplace.yml")
     printf 'a: &k x\n*k : 1\n' > "$SHUNIT_TMPDIR/key.yml"
     assertContains "$(./ysh -i 'del(.a)' "$SHUNIT_TMPDIR/key.yml" 2>&1)" 'while the key *k still uses it'
-    assertContains "$(./ysh -i 'del(.base)' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'removes the anchor &I while *I still uses it'
+    assertContains "$(./ysh -i 'del(.base)' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'removes the anchor &I, or moves it below *I'
     assertContains "$(./ysh -i '.base = {"b": 1}' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'removes the anchor &I'
     assertContains "$(./ysh -i 'del(.use) | .base = 5' "$SHUNIT_TMPDIR/inplace.yml" 2>&1)" 'merge source'
     assertEquals "$before" "$(cat "$SHUNIT_TMPDIR/inplace.yml")"

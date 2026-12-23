@@ -282,7 +282,9 @@ function expression_evaluate_base(kind, expression, input,    output, middle, le
     if (kind == "explode") {
         for (i = 1; i <= expression_stream_count[input]; i++) {
             node = expression_stream_node[input, i]
-            if (expression_kind[expression_left[expression]] == "identity") {
+            # Reading part of a document can expand a copy, even when aliases
+            # elsewhere still need its anchors.
+            if (expression_kind[expression_left[expression]] == "identity" && !inplace_mode && !(node in root_document)) {
                 expression_stream_push(output, expression_clone_node(node))
                 continue
             }

@@ -194,17 +194,16 @@ function expression_evaluate_collections(kind, expression, input,    output, mid
     if (kind == "sort_keys") {
         matched = expression_kind[expression_left[expression]] == "recursive"
         if (matched) {
-            if (inplace_mode && expression_stream_count[input]) {
-                presentation_possible = 0
-            }
             for (i = 1; i <= expression_stream_count[input]; i++) {
-                expression_stream_push(output, expression_sort_keys_clone(expression_stream_node[input, i], 1))
+                expression_sort_keys(expression_stream_node[input, i], 1)
+                expression_stream_push(output, expression_stream_node[input, i])
             }
             return output
         }
         middle = expression_evaluate(expression_left[expression], input)
         for (i = 1; i <= expression_stream_count[middle]; i++) {
-            expression_stream_push(output, expression_sort_keys_clone(expression_stream_node[middle, i], 0))
+            expression_sort_keys(expression_stream_node[middle, i], 0)
+            expression_stream_push(output, expression_stream_node[middle, i])
         }
         return output
     }

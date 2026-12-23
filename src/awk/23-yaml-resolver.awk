@@ -50,6 +50,7 @@ function validate_written_aliases(file_filter,    document, i, node) {
     if (!alias_node_count && !key_alias_count) return
     for (document = 0; document <= document_index; document++) {
         if (!(document in document_root) || (file_filter != "" && document_file_index[document] != file_filter)) continue
+        split("", written_anchor)
         validate_written_node(document_root[document])
     }
     # Preserved source still spells these keys as aliases.
@@ -72,18 +73,21 @@ function validate_written_node(node,    i, copy) {
         if (!(alias_target[node] in written_node) && copy && (node_anchor_of(copy) == "" || node_anchor_of(copy) == node_value[node]) &&
             json_compact_text(alias_target[node]) == json_compact_text(copy)) {
             node_anchor[copy] = node_value[node]
+            if (!(node_value[node] in written_anchor)) written_anchor[node_value[node]] = copy
             alias_target[node] = copy
         }
         # An anchor on a mapping key is outside the graph, and stays in the
         # source for as long as the source is preserved.
         if (presentation_possible && !(alias_target[node] in written_node) && !node_parent_of(alias_target[node]) &&
             !(node_line[alias_target[node]] in presentation_deleted_line)) return
-        if (!(alias_target[node] in written_node) || node_anchor_of(alias_target[node]) != node_value[node]) {
-            fail("this edit removes the anchor &" node_value[node] " while *" node_value[node] " still uses it; update or delete the alias too")
+        # A name can be reused, and an alias means the latest anchor above it.
+        if (written_anchor[node_value[node]] != alias_target[node]) {
+            fail("this edit removes the anchor &" node_value[node] ", or moves it below *" node_value[node] ", which still uses it; update or delete the alias too")
         }
         return
     }
     written_node[node] = 1
+    if (has_any_anchor && node_anchor_of(node) != "") written_anchor[node_anchor_of(node)] = node
     if ((node in node_origin) && !(node_origin[node] in written_copy)) written_copy[node_origin[node]] = node
     if (node_kind[node] == "mapping") {
         for (i = 1; i <= mapping_count[node]; i++) {
