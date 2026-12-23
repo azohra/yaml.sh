@@ -439,6 +439,16 @@ function presentation_track_mapping_append(target, source,    first, after, end,
     return 1
 }
 
+function presentation_track_sort(target, sorted,    source, i, position) {
+    source = new_node("mapping", 0, "", "", "")
+    for (i = 1; i <= mapping_count[target]; i++) {
+        position = sorted[i]
+        add_mapping(source, mapping_key[target, position], expression_clone_shell(mapping_child[target, position]), 0,
+            (target SUBSEP position) in mapping_merge)
+    }
+    presentation_track_replace(target, source)
+}
+
 function presentation_track_replace(target, source,    line, raw, resolved_source, flow_owner) {
     if (!inplace_mode || !presentation_possible) {
         return

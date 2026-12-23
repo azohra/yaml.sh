@@ -48,7 +48,7 @@ Updating through an alias or inherited merge value follows the shared YAML node.
 | Reshape | `flatten`, `pivot`, `array_to_map`, `add` | `flatten`: recursive over sequences; `pivot`: sequence of sequences or mappings; `array_to_map`: sequence to zero-based string-keyed mapping; `add`: sequence of numbers, strings, sequences, or mappings (skips `null`; empty returns `null`) |
 | Documents | `split_doc` | Any stream; explicit and idempotent (YAML streams are already separated with `---`) |
 
-`sort`, `sort_by`, `min`, `max`, `min_by`, and `max_by` rank values as `null` < booleans < numbers (numeric order) < strings (ASCII byte order) < sequences < mappings. `sort_keys` orders mapping keys in ASCII byte order. Supply `--shuffle-seed N` (or `YSH_SHUFFLE_SEED`) for reproducible `shuffle` runs.
+`sort`, `sort_by`, `min`, `max`, `min_by`, and `max_by` rank values as `null` < booleans < numbers (numeric order) < strings (ASCII byte order) < sequences < mappings. `sort_keys` orders mapping keys in ASCII byte order. It sorts the document itself, so `ysh -i 'sort_keys(..)'` sorts a file, and it returns the values it sorted. Supply `--shuffle-seed N` (or `YSH_SHUFFLE_SEED`) for reproducible `shuffle` runs.
 
 ## Strings and regular expressions
 
