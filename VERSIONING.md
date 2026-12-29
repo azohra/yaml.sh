@@ -26,9 +26,9 @@ Undocumented internals and rejected malformed or unsupported input are outside t
 ## Changes and validation
 
 The reviewed PR title and body become the squash commit. release-drafter keeps
-one draft release. `skip-changelog` excludes a pull request from both notes and
-version calculation, including titles with a `!` marker. Tooling types
-(`build`, `chore`, `ci`, `docs`, `style`, `test`) receive that label
+one draft release. The `internal` label excludes a pull request from both notes
+and version calculation, including titles with a `!` marker. Tooling types
+(`build`, `chore`, `ci`, `docs`, `refactor`, `style`, `test`) receive that label
 automatically; other changes can be explicitly excluded too.
 
 For included changes, labels group features under Added and fixes under Fixed;
